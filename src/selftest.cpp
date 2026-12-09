@@ -24,8 +24,14 @@
 #include "core/ReadingStyle.hpp"
 #include "core/Progress.hpp"
 #include "core/Proof.hpp"
+#include "core/Convert.hpp"
+#include "core/ZipWrite.hpp"
+#include <pugixml.hpp>
 #include <fstream>
 #include <set>
+#include <chrono>
+#include <unistd.h>
+#include <map>
 
 #include <zlib.h>
 
@@ -1035,6 +1041,15 @@ int main() {
         check("style: indented paragraphs, first one flush",
               has(pa, "text-indent: 1.5em !important") && has(pa, "body h1 + p"));
         check("style: justified + hyphenated", has(pa, "text-align: justify !important") && has(pa, "hyphens: auto !important"));
+        // s015: centred / right paragraphs (tagged by paginate.js) and an
+        // inline text-indent (a letter's salutation) are passed by.
+        check("style: alignment passes the book's centred paragraphs",
+              has(pa, "body:not(:where(.kaflip-align-keep)), body p:not(:where(.kaflip-align-keep)) { text-align: justify !important; }"));
+        check("style: indent passes centred paragraphs and inline indents",
+              has(pa, "body p:not(:where(.kaflip-align-keep)):not(:where([style*=\"text-indent\"])) { text-indent: 1.5em !important; }"));
+        ReadingStyle sp = s; sp.paras = core::Paras::Spaced;
+        check("style: spaced paragraphs pass centred ones",
+              has(core::style_css(sp), "body p:not(:where(.kaflip-align-keep)) { margin-top: 0"));
         check("style: book_css = the columns + the style",
               has(core::book_css(s), "column-fill: auto") && has(core::book_css(s), "font-family: \"Literata\""));
 
@@ -1291,6 +1306,599 @@ int main() {
     }
 
 
+
+    // -- s014: conversion -- the zip writer, EPUB -> model, the ODT writer ----
+    {
+        namespace cv = core::convert;
+        // Zip writer: entries in order, stored when asked, CRC good, read back.
+        {
+            core::ZipWriter z;
+            check("zipwrite: add", z.add("mimetype", "application/x-test", false) &&
+                                   z.add("a/b.xml", std::string(500, 'a')) && z.add("empty", ""));
+            check("zipwrite: a duplicate is refused", !z.add("a/b.xml", "x"));
+            const std::string bytes = z.finish();
+            check("zipwrite: no add after finish", !z.add("late", "x"));
+            core::Zip r;
+            const bool opened = r.open_bytes(bytes);
+            check("zipwrite: our reader opens it", opened, r.error());
+            check("zipwrite: order kept, mimetype first and stored",
+                  opened && r.entries().size() == 3 && r.entries()[0].name == "mimetype" &&
+                  r.entries()[0].method == 0);
+            check("zipwrite: the mimetype is at byte 38 (ODF's sniff)",
+                  bytes.compare(38, 18, "application/x-test") == 0);
+            check("zipwrite: repetitive data deflated", opened && r.entries()[1].method == 8 &&
+                  r.entries()[1].comp_size < 100);
+            auto back = r.read("a/b.xml");
+            check("zipwrite: read back byte for byte (CRC checked)", back && *back == std::string(500, 'a'));
+            auto e = r.read("empty");
+            check("zipwrite: an empty entry", e && e->empty());
+        }
+
+        auto blocks = [](const std::string& body, const std::string& css = "") {
+            std::vector<cv::Block> out;
+            cv::build_chapter("<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>T</title>"
+                              "<style>p{color:red}</style></head><body>" + body + "</body></html>",
+                              "OEBPS/Text/c.xhtml", css, 3, out);
+            return out;
+        };
+        {
+            auto b = blocks("<h1>Chapter  One</h1>\n<p>It   was\n a <i>dark</i> and <b>stormy</b> night.</p>");
+            check("convert: a heading and a paragraph", b.size() == 2 && b[0].kind == cv::BlockKind::Heading &&
+                  b[0].level == 1 && b[1].kind == cv::BlockKind::Para, std::to_string(b.size()));
+            check("convert: whitespace collapsed, head skipped",
+                  b.size() == 2 && cv::block_text(b[0]) == "Chapter One" &&
+                  cv::block_text(b[1]) == "It was a dark and stormy night.", b.size() == 2 ? cv::block_text(b[1]) : "");
+            check("convert: runs carry italic and bold",
+                  b.size() == 2 && b[1].runs.size() == 5 && b[1].runs[1].style == cv::kItalic &&
+                  b[1].runs[1].text == "dark" && b[1].runs[3].style == cv::kBold);
+            check("convert: the chapter index rides on every block", b.size() == 2 && b[1].chapter == 3);
+        }
+        {
+            auto b = blocks("<p class=\"calibre3 x\">Leaving <span class=\"it\">his</span> chair</p>"
+                            "<p class=\"c\">Centred</p>",
+                            "/* a comment */ .it { font-style: italic } p.c{text-align:center;}"
+                            " @media print { .it { font-weight: bold } } .x{}");
+            check("convert: a CSS class makes italic (Calibre's way)",
+                  b.size() == 2 && b[0].runs.size() == 3 && b[0].runs[1].style == cv::kItalic);
+            check("convert: @media is not read", b.size() == 2 && !(b[0].runs[1].style & cv::kBold));
+            check("convert: a class can centre", b.size() == 2 && b[1].align == cv::Align::Center);
+        }
+        {
+            auto b = blocks("<p style=\"font-weight:bold\">Loud <span style=\"font-weight:normal\">quiet</span></p>");
+            check("convert: inline style on and off",
+                  b.size() == 1 && b[0].runs.size() == 2 && b[0].runs[0].style == cv::kBold && b[0].runs[1].style == 0);
+        }
+        {
+            auto b = blocks("<p>one</p><p>* * *</p><p>two</p><hr/><p>three</p>");
+            check("convert: a scene-break paragraph and an hr",
+                  b.size() == 5 && b[1].kind == cv::BlockKind::SceneBreak && cv::block_text(b[1]) == "* * *" &&
+                  b[3].kind == cv::BlockKind::SceneBreak);
+        }
+        {
+            auto b = blocks("<p>Doc&nbsp;Savage&mdash;the line<br/>  next</p>");
+            check("convert: HTML entities and a line break",
+                  b.size() == 1 && cv::block_text(b[0]) == "Doc\xC2\xA0Savage\xE2\x80\x94the line\nnext",
+                  b.empty() ? "" : cv::block_text(b[0]));
+        }
+        {
+            auto b = blocks("<blockquote><p>quoted</p></blockquote><ol><li>first</li><li>second</li></ol>"
+                            "<ul><li>dot</li></ul>");
+            check("convert: blockquote depth", b.size() == 4 && b[0].indent == 1);
+            check("convert: list markers",
+                  b.size() == 4 && cv::block_text(b[1]) == "1. first" && cv::block_text(b[2]) == "2. second" &&
+                  cv::block_text(b[3]) == "\xE2\x80\xA2 dot");
+        }
+        {
+            auto b = blocks("<div><img src=\"../Images/a.png\" alt=\"\"/></div><p>Text <img src=\"b.jpg\"/> on</p>"
+                            "<div>loose <p>inner</p> tail</div>");
+            check("convert: an image alone is an Image block, path resolved",
+                  b.size() >= 1 && b[0].kind == cv::BlockKind::Image && b[0].runs[0].image == "OEBPS/Images/a.png");
+            check("convert: an inline image stays in its paragraph",
+                  b.size() >= 2 && b[1].kind == cv::BlockKind::Para && b[1].runs.size() == 3 &&
+                  b[1].runs[1].image == "OEBPS/Text/b.jpg");
+            check("convert: loose text around a block makes its own paragraphs",
+                  b.size() == 5 && cv::block_text(b[2]) == "loose" && cv::block_text(b[3]) == "inner" &&
+                  cv::block_text(b[4]) == "tail");
+        }
+        {
+            auto b = blocks("<pre>a  b\n  c</pre>");
+            check("convert: pre keeps its spaces", b.size() == 1 && b[0].pre && cv::block_text(b[0]) == "a  b\n  c");
+        }
+        {
+            auto b = blocks("<p>   </p><p><span> </span></p><p><br/></p>");
+            check("convert: empty paragraphs are dropped", b.empty(), std::to_string(b.size()));
+        }
+
+        // A book: two chapters with text -> a page break at the second.
+        auto ents = good_epub();
+        for (auto& e : ents)
+            if (e.name == "OEBPS/Text/ch2.xhtml")
+                e.data = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><h2>Two</h2><p>Second &amp; last.</p></body></html>";
+        core::Book book;
+        const bool opened = book.open_bytes(make_zip(ents));
+        check("convert: fixture opens", opened, book.error());
+        const cv::Doc doc = cv::build(book);
+        {
+            int brk = -1, n = 0;
+            for (std::size_t i = 0; i < doc.blocks.size(); ++i)
+                if (doc.blocks[i].page_break) { brk = int(i); ++n; }
+            check("convert: page breaks after the cover and at the second chapter's heading",
+                  n == 2 && brk >= 0 && doc.blocks[std::size_t(brk)].kind == cv::BlockKind::Heading &&
+                  cv::block_text(doc.blocks[std::size_t(brk)]) == "Two" && doc.blocks.size() > 1 &&
+                  doc.blocks[1].page_break, std::to_string(n));
+            check("convert: the cover comes first, flagged, no page break before it",
+                  !doc.blocks.empty() && doc.blocks[0].cover && doc.blocks[0].kind == cv::BlockKind::Image &&
+                  !doc.blocks[0].page_break);
+            check("convert: meta and cover carried", doc.meta.title == book.meta().title &&
+                  doc.cover == "OEBPS/Images/cover.png");
+        }
+
+        // The ODT.
+        {
+            std::string err;
+            const std::string odt = cv::to_odt(doc, book, err);
+            check("odt: written", !odt.empty(), err);
+            core::Zip z;
+            const bool zok = z.open_bytes(odt);
+            check("odt: mimetype first, stored, the ODF type",
+                  zok && !z.entries().empty() && z.entries()[0].name == "mimetype" && z.entries()[0].method == 0 &&
+                  z.read("mimetype").value_or("") == "application/vnd.oasis.opendocument.text");
+            check("odt: the five parts", zok && z.has("content.xml") && z.has("styles.xml") &&
+                  z.has("meta.xml") && z.has("META-INF/manifest.xml"));
+            bool well = true;
+            for (const char* part : {"content.xml", "styles.xml", "meta.xml", "META-INF/manifest.xml"}) {
+                pugi::xml_document x;
+                const auto s = z.read(part).value_or("");
+                if (!x.load_buffer(s.data(), s.size())) well = false;
+            }
+            check("odt: every part is well-formed XML", well);
+            const std::string content = z.read("content.xml").value_or("");
+            check("odt: the heading is an outline heading",
+                  content.find("text:outline-level=\"2\">Two</text:h>") != std::string::npos,
+                  content.substr(0, 0));
+            check("odt: the chapter's page break is an automatic style",
+                  content.find("style:parent-style-name=\"Heading_20_2\"><style:paragraph-properties fo:break-before=\"page\"/>") != std::string::npos);
+            check("odt: text escaped", content.find("Second &amp; last.") != std::string::npos);
+            check("odt: the paragraph after a heading is First Paragraph",
+                  content.find("<text:p text:style-name=\"First_20_Paragraph\">Second") != std::string::npos);
+            const std::string meta = z.read("meta.xml").value_or("");
+            check("odt: meta has the title and authors",
+                  meta.find("<dc:title>Tapper</dc:title>") != std::string::npos &&
+                  meta.find("Scott, Second Author") != std::string::npos, meta);
+        }
+        {
+            // Emphasis -> T<bits> automatic text styles.
+            cv::Doc d2;
+            d2.blocks = blocks("<p><b><i>both</i></b> plain <sup>2</sup></p><p>  a\ttab</p>");
+            std::string err;
+            core::Book none;
+            core::Zip z;
+            z.open_bytes(cv::to_odt(d2, none, err));
+            const std::string c = z.read("content.xml").value_or("");
+            check("odt: bold+italic is T3, defined once",
+                  c.find("<text:span text:style-name=\"T3\">both</text:span>") != std::string::npos &&
+                  c.find("style:name=\"T3\"") != std::string::npos);
+            check("odt: superscript", c.find("style:text-position=\"super 58%\"") != std::string::npos);
+            check("odt: the second paragraph is Text Body (indented)",
+                  c.find("<text:p text:style-name=\"Text_20_Body\">a tab</text:p>") != std::string::npos, c);
+        }
+        // -- s014 m1b: every scene break becomes "* * *" --------------------
+        {
+            check("breaks: text marks", cv::is_break_text("* * *") && cv::is_break_text("\xE2\x9C\xA6 \xE2\x9C\xA6 \xE2\x9C\xA6") &&
+                  cv::is_break_text("\xE2\xB8\xBB") && cv::is_break_text("\xE2\x80\x94\xE2\x80\x94") &&
+                  cv::is_break_text("\xE2\x9D\x96") && cv::is_break_text("\xC2\xA0\xE2\x80\x95\xC2\xA0"));
+            check("breaks: not a break", !cv::is_break_text("\xE2\x80\x94") && !cv::is_break_text("...") &&
+                  !cv::is_break_text("* Note *") && !cv::is_break_text(""));
+            check("breaks: class hints", cv::hints_break(" scenebreak") &&
+                  cv::hints_break(" sep") && cv::hints_break(" hr-ornament") && cv::hints_break(" divider3") &&
+                  !cv::hints_break(" mbppagebreak") && !cv::hints_break(" page-break") && !cv::hints_break(" chrome") &&
+                  !cv::hints_break(" calibre1"));
+            auto png = [](unsigned w, unsigned h) {
+                std::string s("\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR", 16);
+                for (unsigned v : {w, h}) for (int k = 3; k >= 0; --k) s += char((v >> (8 * k)) & 0xff);
+                return s;
+            };
+            const cv::Size ps = cv::image_size(png(640, 48));
+            check("breaks: PNG size read", ps.w == 640 && ps.h == 48);
+            check("breaks: GIF / JPEG size read",
+                  cv::image_size(std::string("GIF89a\x20\x01\x10\x00", 10)).w == 288 &&
+                  cv::image_size(std::string("\xFF\xD8\xFF\xE0\x00\x04\x00\x00\xFF\xC0\x00\x11\x08\x01\x2C\x02\x58", 17)).h == 300);
+
+            auto doc_of = [&](const std::string& body) {
+                cv::Doc d;
+                blocks(body).swap(d.blocks);
+                for (auto& b : d.blocks) b.chapter = 0;
+                return d;
+            };
+            std::map<std::string, cv::Size> sz = {
+                {"OEBPS/Text/orn.png", {300, 40}},    // a short wide strip
+                {"OEBPS/Text/tiny.png", {48, 48}},    // a small ornament
+                {"OEBPS/Text/map.png", {900, 1200}},  // a real figure
+                {"OEBPS/Text/x.png", {400, 400}},
+            };
+            auto size_of = [&](const std::string& p) { auto it = sz.find(p); return it == sz.end() ? cv::Size{} : it->second; };
+            auto kinds = [](const cv::Doc& d) {
+                std::string k;
+                for (const auto& b : d.blocks)
+                    k += b.kind == cv::BlockKind::SceneBreak ? "B" : b.kind == cv::BlockKind::Image ? "I"
+                       : b.kind == cv::BlockKind::Heading ? "H" : "p";
+                return k;
+            };
+            {
+                cv::Doc d = doc_of("<p>a</p><p>\xE2\x9D\xA7</p><p>b</p><div><img src=\"orn.png\"/></div><p>c</p>"
+                                   "<p><img src=\"tiny.png\"/></p><p>d</p><div class=\"scene-break\"></div><p>e</p>"
+                                   "<p class=\"sep\">&nbsp;</p><p>f</p><div><img src=\"x.png\" alt=\"divider\"/></div><p>g</p>"
+                                   "<div><img src=\"map.png\"/></div><p>h</p><p>\xE2\xB8\xBB</p><p>i</p>");
+                cv::normalize_breaks(d, size_of);
+                check("breaks: glyph, strip, tiny, empty div, nbsp p, alt, three-em dash -> breaks; a map stays",
+                      kinds(d) == "pBpBpBpBpBpBpIpBp", kinds(d));
+                bool all = true;
+                for (const auto& b : d.blocks)
+                    if (b.kind == cv::BlockKind::SceneBreak && (cv::block_text(b) != "* * *" || b.align != cv::Align::Center))
+                        all = false;
+                check("breaks: every one reads * * *, centred", all);
+            }
+            {
+                cv::Doc d = doc_of("<p>\xE2\x9D\xA7</p><h2>Two</h2><hr/><p>a</p><hr/><hr/><p>b</p><hr/>");
+                cv::normalize_breaks(d, size_of);
+                check("breaks: at the start, after a heading, doubled, at the end -> dropped / one",
+                      kinds(d) == "HpBp", kinds(d));
+            }
+            {
+                cv::Doc d = doc_of("<p>a</p><p>* * *</p><h2>Next</h2><p>b</p>");
+                cv::normalize_breaks(d, size_of);
+                check("breaks: a break just before a heading is dropped", kinds(d) == "pHp", kinds(d));
+            }
+            {
+                cv::Doc d = doc_of("<p>a</p><p>b</p><hr/><p>c</p><p>d</p>");
+                d.blocks[2].chapter = 1;   // the hr opens chapter 1's file
+                d.blocks[2].page_break = true;
+                d.blocks[3].chapter = 1;
+                d.blocks[4].chapter = 1;
+                cv::normalize_breaks(d, size_of);
+                check("breaks: a dropped chapter opener hands on its page break",
+                      kinds(d) == "pppp" && d.blocks[2].page_break && cv::block_text(d.blocks[2]) == "c", kinds(d));
+            }
+            {
+                cv::Doc d = doc_of("<p>a</p><div><img src=\"same.png\"/></div><p>b</p><div><img src=\"same.png\"/></div>"
+                                   "<p>c</p><div><img src=\"once.png\"/></div><p>e</p>");
+                sz["OEBPS/Text/same.png"] = {200, 180};
+                sz["OEBPS/Text/once.png"] = {200, 180};
+                cv::normalize_breaks(d, size_of);
+                check("breaks: an image used twice standalone is an ornament; once is a figure",
+                      kinds(d) == "pBpBpIp", kinds(d));
+            }
+            {
+                cv::Doc d = doc_of("<p>a</p><div><img src=\"tiny.png\"/></div><p>b</p>");
+                d.cover = "OEBPS/Text/tiny.png";
+                cv::normalize_breaks(d, size_of);
+                check("breaks: never the cover", kinds(d) == "pIp", kinds(d));
+            }
+        }
+        // -- s014 m2: anchors, the cover, the TOC, pictures -----------------
+        {
+            {
+                auto b = blocks("<div id=\"top\"></div><h2 id=\"c1\">One</h2><p>a <a id=\"mid\"/>b</p>"
+                                "<p><a name=\"old\"></a>c</p><span id=\"tail\"></span>");
+                check("anchors: ids land on their blocks",
+                      b.size() == 3 && b[0].anchors == std::vector<std::string>{"top", "c1"} &&
+                      b[1].anchors == std::vector<std::string>{"mid"} &&
+                      b[2].anchors == std::vector<std::string>{"old", "tail"});
+            }
+            {
+                cv::Doc d;
+                d.cover = "OEBPS/c.png";
+                d.blocks = blocks("<p>text</p>");
+                cv::place_cover(d);
+                check("cover: put first, flagged, the text after it on a new page",
+                      d.blocks.size() == 2 && d.blocks[0].cover && d.blocks[0].runs[0].image == "OEBPS/c.png" &&
+                      d.blocks[1].page_break);
+                cv::Doc e;
+                e.cover = "OEBPS/Text/c.png";
+                e.blocks = blocks("<div><img src=\"c.png\"/></div><p>text</p>");
+                cv::place_cover(e);
+                check("cover: a chapter that shows it already is not doubled", e.blocks.size() == 2 && e.blocks[0].cover);
+            }
+            {
+                cv::Doc d;
+                std::vector<cv::Block> c3 = blocks("<p class=\"chap\">CHAPTER 1O</p><p>Doc strode in.</p>"
+                                                   "<p id=\"s2\">THE TRAIN</p><p id=\"long\">" + std::string(200, 'w') + "</p>"
+                                                   "<h1>Kept</h1>");
+                d.blocks = c3;
+                d.toc = {core::TocEntry{"Chapter 10", "OEBPS/Text/c.xhtml", "", 0, 3},
+                         core::TocEntry{"The Train", "OEBPS/Text/c.xhtml", "s2", 1, 3},
+                         core::TocEntry{"Long", "OEBPS/Text/c.xhtml", "long", 0, 3},
+                         core::TocEntry{"Elsewhere", "OEBPS/Text/z.xhtml", "", 0, 9}};
+                cv::apply_toc(d);
+                check("toc: an OCR chapter title becomes Heading 1",
+                      d.blocks[0].kind == cv::BlockKind::Heading && d.blocks[0].level == 1);
+                check("toc: a fragment target at depth 1 becomes Heading 2",
+                      d.blocks[2].kind == cv::BlockKind::Heading && d.blocks[2].level == 2);
+                check("toc: prose is never promoted; other text untouched",
+                      d.blocks[3].kind == cv::BlockKind::Para && d.blocks[1].kind == cv::BlockKind::Para &&
+                      d.blocks[4].level == 1);
+            }
+            {
+                const auto a = cv::fit_inches({1600, 2400}, 6.5, 8.8);
+                const auto b = cv::fit_inches({96, 48}, 6.5, 8.0);
+                const auto c = cv::fit_inches({}, 6.5, 8.0);
+                check("pictures: fit to the page, 96 dpi, unknown 4 x 3",
+                      std::abs(a.h - 8.8) < 1e-9 && std::abs(a.w - 8.8 * 1600 / 2400) < 1e-9 &&
+                      b.w == 1.0 && b.h == 0.5 && c.w == 4 && c.h == 3);
+                const auto s1 = cv::image_size("<?xml version=\"1.0\"?><svg xmlns=\"x\" width=\"600\" height=\"800px\">");
+                const auto s2 = cv::image_size("<svg viewBox=\"0 0 1200 1600\" width=\"100%\">");
+                check("pictures: SVG size from width/height, else the viewBox",
+                      s1.w == 600 && s1.h == 800 && s2.w == 1200 && s2.h == 1600);
+            }
+            {
+                // The fixture book, chapter 1 with an inline picture, chapter 2 a heading.
+                auto ents2 = good_epub();
+                for (auto& e : ents2) {
+                    if (e.name == "OEBPS/Text/ch 1.xhtml")
+                        e.data = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><h1>One</h1>"
+                                 "<p>Look <img src=\"../Images/pic.png\" alt=\"x\"/> here.</p></body></html>";
+                    if (e.name == "OEBPS/Text/ch2.xhtml")
+                        e.data = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><h2>Two</h2><p>end</p></body></html>";
+                    if (e.name == "OEBPS/content.opf") {
+                        // nav in the spine: it must be skipped
+                        const std::string from = "<opf:itemref idref=\"c1\"/>";
+                        e.data.replace(e.data.find(from), from.size(), "<opf:itemref idref=\"nav\"/>" + from);
+                    }
+                    if (e.name == "OEBPS/nav.xhtml")
+                        e.data = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>NAVTEXT</p></body></html>";
+                }
+                ents2.push_back({"OEBPS/Images/pic.png", kPng, 0});
+                core::Book bk;
+                check("m2 fixture opens", bk.open_bytes(make_zip(ents2)), bk.error());
+                const cv::Doc d2 = cv::build(bk);
+                bool nav = false;
+                for (const auto& b : d2.blocks) if (cv::block_text(b).find("NAVTEXT") != std::string::npos) nav = true;
+                check("convert: the nav document is skipped", !nav);
+                std::string err;
+                core::Zip z;
+                const bool zok = z.open_bytes(cv::to_odt(d2, bk, err));
+                const std::string c = z.read("content.xml").value_or("");
+                const std::string man = z.read("META-INF/manifest.xml").value_or("");
+                check("odt: two pictures, each once, in the manifest",
+                      zok && z.has("Pictures/1_cover.png") && z.has("Pictures/2_pic.png") && z.entries().size() == 7 &&
+                      man.find("Pictures/1_cover.png\" manifest:media-type=\"image/png\"") != std::string::npos, man);
+                check("odt: the picture stored, not deflated",
+                      zok && z.find("Pictures/1_cover.png") && z.find("Pictures/1_cover.png")->method == 0);
+                std::size_t frames = 0;
+                for (std::size_t at = 0; (at = c.find("<draw:frame", at)) != std::string::npos; ++at) ++frames;
+                check("odt: two frames (the cover page and the inline one)", frames == 2, std::to_string(frames));
+                check("odt: the Contents index lists both headings, linked",
+                      c.find("<text:table-of-content ") != std::string::npos &&
+                      c.find("xlink:href=\"#One|outline\"") != std::string::npos &&
+                      c.find("text:style-name=\"Contents_20_2\"><text:a xlink:type=\"simple\" xlink:href=\"#Two|outline\"") != std::string::npos);
+                check("odt: Contents after the cover, on its own page",
+                      c.find("<draw:frame") < c.find("<text:table-of-content ") && c.find("PTocHead") != std::string::npos);
+                pugi::xml_document x;
+                check("odt: content with pictures and index is well-formed", x.load_buffer(c.data(), c.size()));
+                const std::string st = z.read("styles.xml").value_or("");
+                pugi::xml_document xs;
+                check("odt: styles with the Contents styles are well-formed",
+                      xs.load_buffer(st.data(), st.size()) && st.find("Contents_20_3") != std::string::npos);
+            }
+        }
+        // -- s014 m2b: American punctuation ------------------------------------
+        {
+            const std::string L = "\xE2\x80\x98", R = "\xE2\x80\x99", LD = "\xE2\x80\x9C", RD = "\xE2\x80\x9D",
+                              EN = "\xE2\x80\x93", EM = "\xE2\x80\x94";
+            auto am = [](const std::string& s) { return cv::americanize_text(s); };
+            check("american: British dialogue -> doubles, stops inside",
+                  am(L + "Come here," + R + " he said. " + L + "I want you." + R) ==
+                  LD + "Come here," + RD + " he said. " + LD + "I want you." + RD, am(L + "Come here," + R + " he said."));
+            check("american: a period after a quoted word moves in; apostrophes stay",
+                  am("She called it " + L + "rubbish" + R + ". He didn" + R + "t agree.") ==
+                  "She called it " + LD + "rubbish." + RD + " He didn" + R + "t agree.");
+            check("american: nested doubles -> singles, comma in, Mr -> Mr.",
+                  am(L + "He said " + LD + "No" + RD + ", and left," + R + " Mr Smith said.") ==
+                  LD + "He said " + L + "No," + R + " and left," + RD + " Mr. Smith said.");
+            check("american: a plural possessive is not a close; spaced en dashes close up",
+                  am(L + "The boys" + R + " toys were " + EN + " as ever " + EN + " everywhere." + R) ==
+                  LD + "The boys" + R + " toys were" + EM + "as ever" + EM + "everywhere." + RD);
+            check("american: a dash before the closing quote",
+                  am(L + "I was going to " + EN + R + " she began.") == LD + "I was going to" + EM + RD + " she began.");
+            check("american: straight quotes; a range dash stays",
+                  am("'Hello,' said Dr Watson. 'Born 1914" + EN + "18.'") ==
+                  LD + "Hello," + RD + " said Dr. Watson. " + LD + "Born 1914" + EN + "18." + RD);
+            check("american: a book already in doubles keeps them (stops still go in)",
+                  am(LD + "Yes" + RD + ", she said, " + LD + "and " + L + "nested" + R + " too" + RD + ".") ==
+                  LD + "Yes," + RD + " she said, " + LD + "and " + L + "nested" + R + " too." + RD);
+            check("american: an ellipsis is not moved; ? stays outside",
+                  am(L + "Wait" + R + "... was it " + L + "fine" + R + "?") == LD + "Wait" + RD + "... was it " + LD + "fine" + RD + "?");
+            check("american: Mr only before a name; Mrs. already done is left",
+                  am("Mr and Mrs. Jones; mr smith; the Dr said") == "Mr and Mrs. Jones; mr smith; the Dr said");
+            check("american: a long speech's open-only paragraph",
+                  am(L + "It went on and on, and then") == LD + "It went on and on, and then");
+            // Runs keep their styles across the rewrite.
+            cv::Doc d;
+            d.blocks = blocks("<p>&#8216;<i>Never</i>&#8217;, he said &#8211; twice.</p>");
+            const auto st = cv::americanize(d);
+            check("american: styles survive; counts reported",
+                  d.blocks.size() == 1 && d.blocks[0].runs.size() == 3 && d.blocks[0].runs[1].text == "Never" &&
+                  d.blocks[0].runs[1].style == cv::kItalic && d.blocks[0].runs[2].text == "," + RD + " he said" + EM + "twice." &&
+                  st.quotes == 2 && st.moved == 1 && st.dashes == 1,
+                  d.blocks.empty() ? "" : cv::block_text(d.blocks[0]));
+            cv::Doc p;
+            p.blocks = blocks("<pre>'a' -- 'b' </pre><p>* * *</p>");
+            cv::americanize(p);
+            check("american: pre and scene breaks untouched", cv::block_text(p.blocks[0]) == "'a' -- 'b' ");
+        }
+        // -- s014 m3: RTF ----------------------------------------------------
+        {
+            auto ents3 = good_epub();
+            for (auto& e : ents3) {
+                if (e.name == "OEBPS/Text/ch 1.xhtml")
+                    e.data = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><h1>One {x}</h1>"
+                             "<p>A <i>quiet</i> back\\slash, caf\xC3\xA9 \xF0\x9F\x98\x80 <img src=\"../Images/pic.gif\"/></p>"
+                             "<pre>tab\there</pre></body></html>";
+                if (e.name == "OEBPS/Text/ch2.xhtml")
+                    e.data = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><h2>Two</h2><p>end</p></body></html>";
+            }
+            ents3.push_back({"OEBPS/Images/pic.gif", std::string("GIF89a\x02\x00\x02\x00", 10), 0});
+            core::Book bk;
+            bk.open_bytes(make_zip(ents3));
+            const cv::Doc d3 = cv::build(bk);
+            std::string err;
+            const std::string r = cv::to_rtf(d3, bk, err);
+            int depth = 0, low = 0;
+            for (std::size_t i = 0; i < r.size(); ++i) {
+                if (r[i] == '\\') { ++i; continue; }
+                if (r[i] == '{') ++depth;
+                else if (r[i] == '}') { --depth; low = std::min(low, depth); }
+            }
+            check("rtf: a header, braces balanced", r.rfind("{\\rtf1\\ansi", 0) == 0 && depth == 0 && low >= 0,
+                  std::to_string(depth));
+            check("rtf: braces and backslashes in text escaped",
+                  r.find("One \\{x\\}") != std::string::npos && r.find("back\\\\slash") != std::string::npos);
+            check("rtf: non-ASCII as \\uN?, past the BMP as a surrogate pair",
+                  r.find("caf\\u233?") != std::string::npos && r.find("\\u-10179?\\u-8704?") != std::string::npos);
+            check("rtf: italic run, tab", r.find("{\\i quiet}") != std::string::npos && r.find("tab\\tab here") != std::string::npos);
+            check("rtf: headings carry outline levels",
+                  r.find("\\s3\\outlinelevel0") != std::string::npos && r.find("\\s4\\outlinelevel1") != std::string::npos);
+            check("rtf: the cover as a PNG picture, scaled to the page",
+                  r.find("{\\pict\\pngblip\\picw") != std::string::npos);
+            check("rtf: a GIF has no RTF form and is left out", r.find("GIF89a") == std::string::npos &&
+                  r.find("47494638") == std::string::npos);
+            std::size_t brk = 0;
+            for (std::size_t at = 0; (at = r.find("\\pagebb", at)) != std::string::npos; ++at) ++brk;
+            check("rtf: page breaks -- Contents, chapter 1, chapter 2", brk == 3, std::to_string(brk));
+            check("rtf: the Contents is a TOC field filled with the headings",
+                  r.find("TOC \\\\o \"1-3\"") != std::string::npos && r.find("\\s15") != std::string::npos);
+            check("rtf: title and authors in \\info",
+                  r.find("{\\title Tapper}") != std::string::npos && r.find("{\\author Scott, Second Author}") != std::string::npos);
+        }
+        // -- s014 m4: DOCX ---------------------------------------------------
+        {
+            auto ents4 = good_epub();
+            for (auto& e : ents4) {
+                if (e.name == "OEBPS/Text/ch 1.xhtml")
+                    e.data = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><h1>One &amp; only</h1>"
+                             "<p>A <b><i>loud</i></b> word <img src=\"../Images/v.svg\"/> <img src=\"../Images/g.gif\"/></p>"
+                             "<p style=\"text-align:right\">right<br/>side</p></body></html>";
+                if (e.name == "OEBPS/Text/ch2.xhtml")
+                    e.data = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><h2>Two</h2><p>end</p></body></html>";
+            }
+            ents4.push_back({"OEBPS/Images/g.gif", std::string("GIF89a\x10\x00\x08\x00", 10), 0});
+            ents4.push_back({"OEBPS/Images/v.svg", "<svg width=\"10\" height=\"10\"/>", 8});
+            core::Book bk;
+            bk.open_bytes(make_zip(ents4));
+            const cv::Doc d4 = cv::build(bk);
+            std::string err;
+            core::Zip z;
+            const bool zok = z.open_bytes(cv::to_docx(d4, bk, err));
+            check("docx: the package parts", zok && z.has("[Content_Types].xml") && z.has("_rels/.rels") &&
+                  z.has("word/document.xml") && z.has("word/styles.xml") && z.has("word/settings.xml") &&
+                  z.has("word/_rels/document.xml.rels") && z.has("docProps/core.xml"));
+            bool well = true;
+            for (const auto& e : z.entries()) {
+                if (e.name.size() < 4 || (e.name.substr(e.name.size() - 4) != ".xml" && e.name.substr(e.name.size() - 5) != ".rels")) continue;
+                const auto x = z.read(e.name).value_or("");
+                pugi::xml_document doc;
+                if (!doc.load_buffer(x.data(), x.size())) well = false;
+            }
+            check("docx: every XML part is well-formed", well);
+            const std::string doc = z.read("word/document.xml").value_or("");
+            const std::string rels = z.read("word/_rels/document.xml.rels").value_or("");
+            check("docx: PNG cover and GIF in, SVG left out",
+                  z.has("word/media/1_cover.png") && z.has("word/media/2_g.gif") && z.entries().size() == 10 &&
+                  rels.find("Target=\"media/2_g.gif\"") != std::string::npos);
+            check("docx: two drawings", doc.find("rIdImg1") != std::string::npos && doc.find("rIdImg2") != std::string::npos &&
+                  doc.find("rIdImg3") == std::string::npos);
+            check("docx: heading style, bookmark, escaped text",
+                  doc.find("<w:pStyle w:val=\"Heading1\"/><w:pageBreakBefore/></w:pPr><w:bookmarkStart w:id=\"1\" w:name=\"_Toc1\"/>"
+                           "<w:r><w:t xml:space=\"preserve\">One &amp; only</w:t></w:r><w:bookmarkEnd w:id=\"1\"/>") != std::string::npos);
+            check("docx: bold+italic run; right-aligned paragraph with a break",
+                  doc.find("<w:rPr><w:b/><w:bCs/><w:i/><w:iCs/></w:rPr><w:t xml:space=\"preserve\">loud") != std::string::npos &&
+                  doc.find("<w:jc w:val=\"right\"/></w:pPr><w:r><w:t xml:space=\"preserve\">right</w:t></w:r><w:r><w:br/></w:r>") != std::string::npos);
+            check("docx: the TOC field links both headings and ends in its last entry",
+                  doc.find("<w:hyperlink w:anchor=\"_Toc1\"") != std::string::npos &&
+                  doc.find("<w:hyperlink w:anchor=\"_Toc2\"") != std::string::npos &&
+                  doc.find("</w:hyperlink><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>") != std::string::npos);
+            check("docx: Word updates fields on open",
+                  z.read("word/settings.xml").value_or("").find("<w:updateFields w:val=\"true\"/>") != std::string::npos);
+            check("docx: title and authors", z.read("docProps/core.xml").value_or("").find("<dc:creator>Scott, Second Author</dc:creator>") != std::string::npos);
+            check("docx: Letter, 1 in margins", doc.find("<w:pgSz w:w=\"12240\" w:h=\"15840\"/>") != std::string::npos);
+        }
+        // -- s014 m5: the batch plan ---------------------------------------------
+        {
+            namespace fs = std::filesystem;
+            const fs::path root = fs::temp_directory_path() / ("kaflip_batch_" + std::to_string(::getpid()));
+            fs::remove_all(root);
+            fs::create_directories(root / "lib" / "Doc Savage");
+            fs::create_directories(root / "lib" / "other" / ".hidden");
+            auto touch = [](const fs::path& p) { std::ofstream(p) << "x"; };
+            touch(root / "lib" / "Doc Savage" / "Brand.epub");
+            touch(root / "lib" / "other" / "Brand.EPUB");
+            touch(root / "lib" / "other" / ".hidden" / "secret.epub");
+            touch(root / "lib" / "other" / "notes.txt");
+            touch(root / "loose.epub");
+            const std::string lib = (root / "lib").string(), out = (root / "out").string();
+            auto plan = cv::plan_batch({lib, (root / "loose.epub").string(), (root / "nothere").string(),
+                                        (root / "lib" / "other" / "notes.txt").string()},
+                                       {cv::Format::Odt, cv::Format::Docx}, out, false);
+            std::set<std::string> outs;
+            for (const auto& j : plan.jobs) outs.insert(fs::relative(j.out, out).string());
+            check("batch: folders recursive, hidden skipped, any-case .epub, two formats each",
+                  plan.jobs.size() == 6 && outs.count("Doc Savage/Brand.odt") && outs.count("other/Brand.docx") &&
+                  outs.count("loose.odt") && !outs.count("other/.hidden/secret.odt"),
+                  std::to_string(plan.jobs.size()));
+            check("batch: a missing path and a non-epub are errors", plan.errors.size() == 2);
+            auto flat = cv::plan_batch({(root / "lib" / "Doc Savage" / "Brand.epub").string(),
+                                        (root / "lib" / "other" / "Brand.EPUB").string()},
+                                       {cv::Format::Rtf}, out, false);
+            check("batch: one name twice in one folder -> _2",
+                  flat.jobs.size() == 2 && fs::path(flat.jobs[0].out).filename() == "Brand.rtf" &&
+                  fs::path(flat.jobs[1].out).filename() == "Brand_2.rtf");
+            auto beside = cv::plan_batch({lib}, {cv::Format::Odt}, "", false);
+            check("batch: no out folder -> beside each book",
+                  beside.jobs.size() == 2 && fs::path(beside.jobs[0].out).parent_path() == fs::path(beside.jobs[0].in).parent_path());
+            auto dup = cv::plan_batch({lib, (root / "lib" / "Doc Savage").string()}, {cv::Format::Odt}, out, false);
+            check("batch: a book reached twice is planned once", dup.jobs.size() == 2);
+            // Up to date: an output newer than its book is skipped, unless forced.
+            fs::create_directories(root / "out" / "Doc Savage");
+            touch(root / "out" / "Doc Savage" / "Brand.odt");
+            fs::last_write_time(root / "lib" / "Doc Savage" / "Brand.epub",
+                                fs::last_write_time(root / "out" / "Doc Savage" / "Brand.odt") - std::chrono::hours(1));
+            auto again = cv::plan_batch({lib}, {cv::Format::Odt}, out, false);
+            int skips = 0;
+            for (const auto& j : again.jobs) skips += j.skip;
+            auto forced = cv::plan_batch({lib}, {cv::Format::Odt}, out, true);
+            int fskips = 0;
+            for (const auto& j : forced.jobs) fskips += j.skip;
+            check("batch: up to date is skipped; force converts it", skips == 1 && fskips == 0);
+            fs::remove_all(root);
+            check("batch: format lists", cv::formats_from_list("odt, docx,odt")->size() == 2 &&
+                  cv::formats_from_list("all")->size() == 3 && !cv::formats_from_list("odt,mobi") &&
+                  !cv::formats_from_list(""));
+        }
+        // -- s014 m6: the Convert window's remembered choices --------------------
+        {
+            cv::Prefs p;
+            p.formats = {cv::Format::Docx, cv::Format::Odt};
+            p.american = true;
+            p.to_folder = true;
+            p.folder = "/home/scott/Converted \"x\"";
+            p.force = true;
+            cv::Prefs back;
+            check("prefs: round trip", cv::prefs_from_json(cv::prefs_to_json(p), back) && back == p);
+            cv::Prefs d;
+            check("prefs: unknown / bad fields keep the defaults",
+                  cv::prefs_from_json("{\"formats\":[\"mobi\",7],\"american\":\"yes\",\"extra\":1}", d) && d == cv::Prefs{});
+            check("prefs: not JSON is refused", !cv::prefs_from_json("formats=odt", d));
+        }
+        {
+            check("convert: format names", cv::format_from_name(".ODT") == cv::Format::Odt &&
+                  cv::format_from_name("docx") == cv::Format::Docx && !cv::format_from_name("mobi"));
+            check("convert: output path beside or in a folder",
+                  cv::output_path("/books/Brand.epub", "", cv::Format::Odt) == "/books/Brand.odt" &&
+                  cv::output_path("/books/Brand.epub", "/out", cv::Format::Rtf) == "/out/Brand.rtf");
+            check("convert: xml_escape drops control characters",
+                  cv::xml_escape("a<b>&\"\x01" "c") == "a&lt;b&gt;&amp;&quot;c");
+        }
+    }
 
     std::cout << "-----------------------------------------------\n";
     std::cout << g_pass << " pass / " << g_fail << " fail\n";

@@ -39,6 +39,13 @@ add_library(kaflip_core STATIC
     src/core/Toc.cpp
     src/core/Progress.cpp
     src/core/Proof.cpp
+    # s014 -- conversion: a zip writer, EPUB -> a plain model -> ODT / RTF / DOCX.
+    src/core/ZipWrite.cpp
+    src/core/Convert.cpp
+    src/core/ConvertOdt.cpp
+    src/core/ConvertRtf.cpp
+    src/core/ConvertDocx.cpp
+    src/core/Americanize.cpp
     # s003 -- the page-turn rules, the column stylesheet, the page's report.
     src/core/Paging.cpp
     # s004 -- the one list of rail pages (ported from Trails).
@@ -61,6 +68,15 @@ target_include_directories(kaflip_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third
 # ── Headless selftest -- exercises the core with no display ────────────────────
 add_executable(kaflip_selftest src/selftest.cpp)
 target_link_libraries(kaflip_selftest PRIVATE kaflip_core)
+# s014: the conversion tests read the ODT parts back as XML.
+target_include_directories(kaflip_selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pugixml)
+
+# ── kaflip-convert -- EPUB -> ODT / RTF / DOCX, headless (s014) ─────────────────
+# The core only: no GTK on its link line, so it runs over ssh or on the Pi.
+add_executable(kaflip-convert src/convert_main.cpp)
+target_link_libraries(kaflip-convert PRIVATE kaflip_core)
+find_package(Threads REQUIRED)
+target_link_libraries(kaflip-convert PRIVATE Threads::Threads)
 
 # ── App resources (gresource) -- the RESOURCE-PIPELINE paradigm ────────────────
 # glib-compile-resources embeds resources/kaflip.gresource.xml into a C source;
@@ -117,6 +133,8 @@ add_executable(kaflip
     src/Scanner.cpp
     # s007 -- the Reading style window (controls + a live WebKit preview).
     src/StyleDialog.cpp
+    # s014 m6 -- Convert...: EPUB -> ODT / RTF / DOCX over core/Convert, on a worker thread.
+    src/ConvertDialog.cpp
 )
 target_include_directories(kaflip PRIVATE include ${GTKMM_INCLUDE_DIRS} ${WEBKIT_INCLUDE_DIRS})
 target_compile_definitions(kaflip PRIVATE KAFLIP_VERSION="${PROJECT_VERSION}")   # s010: About

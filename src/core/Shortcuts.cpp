@@ -122,6 +122,7 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
         {"General", "win.shortcuts",     {"<Ctrl>question", "<Ctrl>slash"}, "",
          "Keyboard shortcuts (this window)"},
         {"General", "win.about",         {"F1"}, "", "About Ka-flip"},
+        {"General", "win.convert",       {"<Ctrl>e"}, "", "Convert -- the open book (or the library) to ODT, RTF or DOCX"},   // s014
         {"General", "win.quit",          {"<Ctrl>q"}, "", "Quit"},
 
         // ── Library (s011) ────────────────────────────────────────────────────

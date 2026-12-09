@@ -173,8 +173,12 @@ void StyleDialog::build() {
     grid->set_row_spacing(10);
     grid->set_column_spacing(14);
     int row = 0;
+    // s014 fix: rows that are Reading's alone are gathered so the Focus mode
+    // tab can hide them -- greyed, they looked live and "did nothing".
+    bool reading_rows = false;
     const auto add_row = [&](const char* label, Gtk::Widget& w) {
         auto l = Gtk::make_managed<Gtk::Label>(label);
+        if (reading_rows) { m_reading_rows.push_back(l); m_reading_rows.push_back(&w); }
         l->set_xalign(1.0f);
         l->add_css_class("dim-label");
         grid->attach(*l, 0, row);
@@ -186,6 +190,7 @@ void StyleDialog::build() {
         auto l = Gtk::make_managed<Gtk::Label>(title);
         l->set_xalign(0.0f);
         l->add_css_class("section-title");
+        if (reading_rows) m_reading_rows.push_back(l);
         l->set_margin_top(row ? 8 : 0);
         grid->attach(*l, 0, row, 2, 1);
         ++row;
@@ -303,6 +308,7 @@ void StyleDialog::build() {
     m_focus_note.set_xalign(0.0f);
     m_focus_note.add_css_class("dim-label");
     grid->attach(m_focus_note, 0, row++, 2, 1);
+    reading_rows = true;
     section("Text");
     add_row("Whose style", m_level);
     add_row("Body font", *font_row(m_body_font, m_body_book, false));
@@ -317,13 +323,16 @@ void StyleDialog::build() {
                                                               &m_size, &m_line, &m_paras, &m_justify, &m_hyphens,
                                                               &m_scene_breaks})
         m_reading_only.push_back(w);
+    reading_rows = false;
     section("Colours");
     add_row("", *colours);
+    reading_rows = true;
     section("Page");
     add_row("Side margin", m_margin_x);
     add_row("Top margin", m_margin_y);
     add_row("Line width", m_max_line);
     add_row("Two pages", m_spread);
+    reading_rows = false;
     for (Gtk::Widget* w : std::initializer_list<Gtk::Widget*>{&m_margin_x, &m_margin_y, &m_max_line, &m_spread})
         m_reading_only.push_back(w);
 
@@ -396,6 +405,7 @@ void StyleDialog::refresh() {
     const bool focus = m_focus_tab;
     m_focus_note.set_visible(focus);
     for (Gtk::Widget* w : m_reading_only) w->set_sensitive(!focus);
+    for (Gtk::Widget* w : m_reading_rows) w->set_visible(!focus);   // s014 fix
     if (focus) {
         m_body_font.set_sensitive(false);
         m_head_font.set_sensitive(false);

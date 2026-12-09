@@ -2,6 +2,7 @@
 #include "AboutWindow.hpp"      // complete type for ~unique_ptr<AboutWindow> in ~Shell()
 #include "ShortcutsDialog.hpp"  // ditto -- same singleton shape, same dtor requirement
 #include "StyleDialog.hpp"      // s007: same again
+#include "ConvertDialog.hpp"    // s014: same again
 #include "Log.hpp"
 
 // Shell.cpp -- GLUE. The ctor and the ordered build_ui() pass live here; every

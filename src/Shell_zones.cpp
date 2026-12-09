@@ -204,6 +204,10 @@ void Shell::build_reader_page() {  // zone: the Reader page
     m_hud_revealer.set_transition_type(Gtk::RevealerTransitionType::CROSSFADE);
     m_hud_revealer.set_transition_duration(250);
     m_hud_revealer.set_reveal_child(false);
+    // s014 fix: a CROSSFADE revealer keeps its full size when hidden (only the
+    // slide kinds shrink), so the hidden HUD sat over the nav bar and ate its
+    // clicks. It takes the pointer only while shown -- see show_hud().
+    m_hud_revealer.set_can_target(false);
     m_hud_revealer.set_halign(Gtk::Align::CENTER);
     m_hud_revealer.set_valign(Gtk::Align::END);
 
@@ -433,6 +437,7 @@ Glib::RefPtr<Gio::Menu> Shell::build_menu() {  // zone: hamburger model
     file->append("Open book\u2026", "win.open-book");   // s002
     file->append("Add folder to library\u2026", "win.add-folder");   // s006
     file->append("Reading style\u2026", "win.reading-style");          // s007
+    file->append("Convert\u2026", "win.convert");                     // s014: ODT / RTF / DOCX
     file->append("Remember a folder\u2026", "win.pick-folder");
     m_recents_menu = Gio::Menu::create();
     file->append_submenu("Open recent", m_recents_menu);

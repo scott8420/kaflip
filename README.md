@@ -30,6 +30,20 @@ Dependencies on Fedora: `gtkmm4.0-devel spdlog-devel webkitgtk6.0-devel zlib-ng-
 
 Dependencies on Ubuntu: `libgtkmm-4.0-dev libspdlog-dev libwebkitgtk-6.0-dev zlib1g-dev cmake g++ ninja-build`
 
+## Converting books
+
+Ka-flip converts EPUBs to **ODT**, **RTF** and **DOCX** -- a plain manuscript
+in named styles (Text Body, Heading 1-6, Scene Break...), a page break per
+chapter, the cover and pictures, a Contents index, and every scene break as
+`* * *`. In the app: **Convert...** in the menu or **Ctrl+E** (the open book,
+or the whole library), or right-click a cover. From a shell (no GUI needed):
+
+```bash
+kaflip-convert -t odt,docx -o ~/Converted ~/Books   # folders recurse; up-to-date books are skipped
+kaflip-convert -a book.epub                         # American punctuation
+kaflip-convert --help
+```
+
 ## License
 
 MIT.

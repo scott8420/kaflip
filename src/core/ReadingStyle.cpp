@@ -123,21 +123,28 @@ std::string style_css(const ReadingStyle& in) {
     if (!s.head_font.empty())
         css += "h1, h2, h3, h4, h5, h6 { font-family: " + family(s.head_font) + F + "; }\n";
 
+    // s015 (Scott): a paragraph the book centres or sets right -- Composix's
+    // chapter titles are classed <p>s -- is tagged .kaflip-align-keep by
+    // paginate.js; our paragraph and alignment rules pass it by. :where()
+    // keeps the selector's weight at plain `body p`, so `h1 + p` still wins.
+    const std::string P = "body p:not(:where(.kaflip-align-keep))";
     switch (s.paras) {
         case Paras::Book: break;
         case Paras::Indent:
-            css += "body p { margin-top: 0" + F + "; margin-bottom: 0" + F + "; text-indent: 1.5em" + F + "; }\n"
+            // A letter's salutation sets its own text-indent inline -- kept.
+            css += P + " { margin-top: 0" + F + "; margin-bottom: 0" + F + "; }\n" +
+                   P + ":not(:where([style*=\"text-indent\"])) { text-indent: 1.5em" + F + "; }\n"
                    "body h1 + p, body h2 + p, body h3 + p, body h4 + p, body hr + p,"
                    " body p:first-child { text-indent: 0" + F + "; }\n";
             break;
         case Paras::Spaced:
-            css += "body p { margin-top: 0" + F + "; margin-bottom: 0.9em" + F + "; text-indent: 0" + F + "; }\n";
+            css += P + " { margin-top: 0" + F + "; margin-bottom: 0.9em" + F + "; text-indent: 0" + F + "; }\n";
             break;
     }
     switch (s.justify) {
         case Justify::Book: break;
-        case Justify::Left: css += "body, body p { text-align: left" + F + "; }\n"; break;
-        case Justify::Full: css += "body, body p { text-align: justify" + F + "; }\n"; break;
+        case Justify::Left: css += "body:not(:where(.kaflip-align-keep)), " + P + " { text-align: left" + F + "; }\n"; break;
+        case Justify::Full: css += "body:not(:where(.kaflip-align-keep)), " + P + " { text-align: justify" + F + "; }\n"; break;
     }
     if (s.hyphens)
         css += "body, body p { -webkit-hyphens: auto" + F + "; hyphens: auto" + F + "; }\n";

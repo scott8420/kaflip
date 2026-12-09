@@ -66,6 +66,7 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     bind_reader_input();
     add_action("dump-registry", sigc::mem_fun(*this, &Shell::on_dump_registry));
     add_action("about",         sigc::mem_fun(*this, &Shell::on_about));
+    add_action("convert",       sigc::mem_fun(*this, &Shell::on_convert));   // s014 m6
     add_action("shortcuts",     sigc::mem_fun(*this, &Shell::on_shortcuts));
     add_action("quit",          [this]() { close(); });
 

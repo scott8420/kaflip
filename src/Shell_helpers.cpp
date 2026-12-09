@@ -505,6 +505,7 @@ void Shell::set_focus_mode(bool on) {  // helper
 
 void Shell::show_hud(bool on) {  // helper
     m_hud_revealer.set_reveal_child(on);
+    m_hud_revealer.set_can_target(on);   // s014 fix: hidden, it lets clicks through
 }
 
 void Shell::poke_hud() {  // helper: show, then hide after a pause

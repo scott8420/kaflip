@@ -10,4 +10,4 @@ if [[ ! -f build/CMakeCache.txt ]] && command -v ninja >/dev/null; then GEN=(-G 
 cmake -B build "${GEN[@]}"
 cmake --build build -j"$(nproc)"
 echo ""
-echo "Built: ./build/kaflip  and  ./build/kaflip_selftest"
+echo "Built: ./build/kaflip, ./build/kaflip_selftest and ./build/kaflip-convert"

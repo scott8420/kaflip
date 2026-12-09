@@ -237,9 +237,56 @@
     window.addEventListener('hashchange', toHash);
     // s008: the hash was honoured once, at the start; on load just re-measure
     // (wantId / mark keep the place) -- a page turned meanwhile must stand.
-    window.addEventListener('load', relayout);
+    // s015: the book's stylesheets may arrive after this script -- tag again.
+    window.addEventListener('load', () => { keepAlign(); relayout(); });
     for (const img of document.images) img.addEventListener('load', relayout);
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(relayout);
+
+    // s015 -- the book's centred (and right-set) paragraphs keep their place.
+    // Scott: Composix's chapter titles are <p class="p-style-11"> centred by
+    // the book's CSS; our Alignment (Left / Justified) and Paragraphs
+    // (Indent / Spaced) rules hit every `body p` and pulled them flush left.
+    // A paragraph the book centres or sets right -- by a stylesheet rule,
+    // inline style, align=, or by sitting in a block (or <center>) that does --
+    // gets .kaflip-align-keep, and the reading style leaves it alone.
+    // Our user sheet is not in document.styleSheets, so this reads the book's
+    // intent, not ours. Later rules win (no specificity -- close enough).
+    // Only a class: character offsets are unchanged.
+    function keepAlign() {
+        const body = document.body;
+        if (!body) return;
+        const KEEP = /^(center|right|end|-webkit-center|-webkit-right)$/i;
+        const val = new Map();                       // element -> the book's text-align
+        const set = (el, v) => { v = (v || '').trim(); if (v) val.set(el, v); };
+        const walk = (rules) => {
+            for (const r of rules) {
+                if (r.selectorText && r.style) {
+                    const v = r.style.getPropertyValue('text-align');
+                    if (!v) continue;
+                    try { for (const el of body.querySelectorAll(r.selectorText)) set(el, v);
+                    if (body.matches(r.selectorText)) set(body, v); } catch (e) { /* odd selector */ }
+                } else if (r.cssRules) {
+                    if (r.media && r.media.mediaText && !window.matchMedia(r.media.mediaText).matches) continue;
+                    try { walk(r.cssRules); } catch (e) { /* skip */ }
+                }
+            }
+        };
+        for (const sh of document.styleSheets) { try { walk(sh.cssRules); } catch (e) { /* unreadable */ } }
+        for (const el of body.querySelectorAll('[align]')) set(el, el.getAttribute('align'));
+        for (const el of body.querySelectorAll('center')) set(el, 'center');
+        for (const el of body.querySelectorAll('[style]')) set(el, el.style.getPropertyValue('text-align'));
+        // The body too: Composix's cover page is <body class="cover">, centred.
+        body.classList.toggle('kaflip-align-keep', KEEP.test(val.get(body) || ''));
+        let n = 0;
+        for (const p of body.querySelectorAll('p')) {
+            let v = '';
+            for (let e = p; e && e !== body; e = e.parentElement) if (val.has(e)) { v = val.get(e); break; }
+            const keep = KEEP.test(v);
+            if (keep !== p.classList.contains('kaflip-align-keep')) p.classList.toggle('kaflip-align-keep', keep);
+            if (keep) ++n;
+        }
+        if (n) console.log('kaflip: ' + n + ' centred / right paragraph(s) kept');
+    }
 
     // s012 -- scene breaks. A paragraph whose whole text is a break mark
     // ("* * *", "⁂", "###", "~ ~ ~", "---") gets .kaflip-scene-break; the
@@ -264,6 +311,8 @@
         }
         if (n) console.log('kaflip: ' + n + ' scene break(s)');
     })();
+
+    keepAlign();
 
     count = measure();
     if (!toHash()) go(0);

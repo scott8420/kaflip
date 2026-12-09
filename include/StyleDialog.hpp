@@ -73,6 +73,7 @@ private:
     WebKitWebView*      m_preview = nullptr;   // owned by the GTK tree
     Gtk::Label          m_focus_note;          // s008a: "focus mode uses your Reading text and page"
     std::vector<Gtk::Widget*> m_reading_only;  // s008a: greyed while editing focus mode
+    std::vector<Gtk::Widget*> m_reading_rows;  // s014 fix: their rows (labels, titles) -- hidden on the Focus tab
 };
 
 }  // namespace kaflip

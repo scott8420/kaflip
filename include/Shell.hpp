@@ -53,6 +53,7 @@ namespace kaflip {
 class AboutWindow;
 class ShortcutsDialog;
 class StyleDialog;
+class ConvertDialog;   // s014 m6
 
 class Shell : public Gtk::ApplicationWindow {
 public:
@@ -100,6 +101,8 @@ private:
     void on_recent_clear();                      // category: handler: empty the recents list
     void on_dump_registry();                     // category: handler: print the live widget tree
     void on_about();                             // category: handler: open the About window (dialog-lifetime exemplar)
+    void on_convert();                           // category: handler: Convert... -- the open book, else the library (s014)
+    void convert_books(std::vector<std::string> inputs, const std::string& what);   // category: helper: open the Convert window on these
     void on_shortcuts();   // handler: open the keyboard reference (renders from core::shortcut_registry)
     // Undo / Redo: the library's journal (s010: the stones' page is gone).
     void on_undo();                              // category: handler: Ctrl+Z / menu / button
@@ -226,6 +229,7 @@ private:
 
     // The About window: a hide-on-close singleton, built lazily on first open.
     std::unique_ptr<AboutWindow>    m_about;
+    std::unique_ptr<ConvertDialog>  m_convert;   // s014 m6: hide-on-close singleton
     std::unique_ptr<ShortcutsDialog> m_shortcuts;   // shortcut registry's GTK consumer (same lifetime stone)
 };
 

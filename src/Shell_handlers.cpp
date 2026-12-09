@@ -2,6 +2,7 @@
 #include "AboutWindow.hpp"
 #include "ShortcutsDialog.hpp"
 #include "StyleDialog.hpp"
+#include "ConvertDialog.hpp"
 #include "Log.hpp"
 #include "Registry.hpp"
 #include "core/Recents.hpp"
@@ -22,6 +23,7 @@
 #include <giomm/file.h>
 
 #include <filesystem>
+#include <glibmm/miscutils.h>
 
 // Shell_handlers.cpp -- HANDLERS. Slot bodies: what a user action actually does.
 // Each is small and single-concern; orchestration it shares lives in helpers.
@@ -135,9 +137,13 @@ void Shell::on_library_menu(Gtk::Widget& tile, const std::string& path, double x
     auto box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 2);
     auto read = Gtk::make_managed<Gtk::Button>("Read");
     read->set_has_frame(false);
+    auto convert = Gtk::make_managed<Gtk::Button>("Convert\u2026");   // s014 m6
+    convert->set_has_frame(false);
     auto remove = Gtk::make_managed<Gtk::Button>("Remove from library");
     remove->set_has_frame(false);
+    for (auto* b : {read, convert, remove}) b->get_child()->set_halign(Gtk::Align::START);
     box->append(*read);
+    box->append(*convert);
     box->append(*remove);
     pop->set_child(*box);
     pop->set_parent(tile);
@@ -145,6 +151,13 @@ void Shell::on_library_menu(Gtk::Widget& tile, const std::string& path, double x
     pop->set_has_arrow(true);
     read->signal_clicked().connect([this, pop, path] { pop->popdown(); open_book(path); });
     remove->signal_clicked().connect([this, pop, path] { pop->popdown(); on_library_remove(path); });
+    convert->signal_clicked().connect([this, pop, path] {
+        pop->popdown();
+        std::string title = std::filesystem::path(path).stem().string();
+        for (const auto& b : m_library.books())
+            if (b.path == path && !b.title.empty()) title = b.title;
+        convert_books({path}, title);
+    });
     pop->signal_closed().connect([pop] {
         Glib::signal_idle().connect_once([pop] { pop->unparent(); });
     });
@@ -418,6 +431,31 @@ void Shell::on_shortcuts() {  // handler: open the keyboard reference
     // the same list bind_accelerators() wires from, so the two can't drift.
     if (!m_shortcuts) m_shortcuts = std::make_unique<ShortcutsDialog>();
     m_shortcuts->show(*this);
+}
+
+// s014 m6 -- Convert...: the book on screen when reading, else every book in
+// the library. A cover's menu converts that one book (on_library_menu).
+void Shell::on_convert() {  // handler
+    if (const core::Book* b = m_reader.book(); b && m_stack.get_visible_child_name() == "reader") {
+        const std::string t = b->meta().title.empty() ? std::filesystem::path(b->file()).stem().string()
+                                                      : b->meta().title;
+        convert_books({b->file()}, t);
+        return;
+    }
+    std::vector<std::string> all;
+    for (const auto& b : m_library.books()) all.push_back(b.path);
+    // The label first: arguments are evaluated in no fixed order, and `all` moves.
+    const std::string what = all.empty() ? "Your library is empty \u2014 choose a folder of books"
+                                         : "Your library \u2014 " + std::to_string(all.size()) +
+                                               (all.size() == 1 ? " book" : " books");
+    convert_books(std::move(all), what);
+}
+
+void Shell::convert_books(std::vector<std::string> inputs, const std::string& what) {  // helper
+    if (!m_convert)
+        m_convert = std::make_unique<ConvertDialog>(*this, Glib::get_user_config_dir() + "/kaflip/convert.json");
+    m_convert->set_books(std::move(inputs), what);
+    m_convert->present();
 }
 
 void Shell::on_about() {  // handler: open the About window (dialog-lifetime exemplar)
