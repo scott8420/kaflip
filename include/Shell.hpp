@@ -93,6 +93,8 @@ private:
     void on_reading_style();                     // category: handler: open the Reading style window (s007)
     void on_contents();                          // category: handler: F9 -- the Contents popover, jump on a click (s008)
     void on_bookmarks();                         // category: handler: Ctrl+Shift+B -- the same popover, Bookmarks tab (s008)
+    void on_shift_page(int page);                // category: handler: a PDF page to the other side, one undo step (s016)
+    void on_pdf_menu(int page, bool blank, double x, double y);   // category: handler: right-click a PDF page (s016)
     void on_bookmark_toggle();                   // category: handler: Ctrl+B -- mark / unmark the page, one undo step (s008)
     void on_library_remove(const std::string& path);   // category: handler: one undo step (s006)
     void on_library_menu(Gtk::Widget& tile, const std::string& path, double x, double y);   // category: handler: right-click a cover (s006)
@@ -125,6 +127,9 @@ private:
     void refilter_library();                      // category: helper: the search -> the grid's filter + the count (s011)
     void apply_style();                           // category: helper: the book sheet from the active style (s007)
     std::string style_file() const;               // category: helper: the XDG config path (s007)
+    void nudge_size(int dir);                    // category: helper: Ctrl +/-/0: the text size, or a PDF's zoom (s016)
+    std::vector<int> marks_here(const core::LibItem& item) const;   // category: helper: the bookmarks on screen (s008, s016)
+    std::vector<int> saved_shifts(const std::string& path) const;   // category: helper: a PDF's shifted pages (s016)
     void set_text_size(int pct, bool merge);      // category: helper: the Reading size, one undo step (s008a)
     std::string where_title() const;              // category: helper: the TOC title of the chapter in view, or "" (s008)
     void open_nav(bool marks_tab);                // category: helper: build + show the Contents / Bookmarks popover (s008)
@@ -180,6 +185,7 @@ private:
     widgets::Button  m_next_button;
     Glib::RefPtr<Gio::SimpleAction> m_act_next, m_act_prev;
     Glib::RefPtr<Gio::SimpleAction> m_act_page_next, m_act_page_prev;   // s003
+    Glib::RefPtr<Gio::SimpleAction> m_act_style, m_act_convert;         // s016: greyed on a PDF
     Glib::RefPtr<Gio::SimpleAction> m_act_focus;                        // s005
 
     // s006 -- the library. Declaration order: the store before its journal.

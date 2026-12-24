@@ -30,14 +30,14 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     m_act_focus = add_action("focus-mode", sigc::mem_fun(*this, &Shell::on_focus_mode));   // s005
     add_action("add-folder", sigc::mem_fun(*this, &Shell::on_add_folder));                 // s006
     add_action("library-search", sigc::mem_fun(*this, &Shell::on_library_search));         // s011
-    add_action("reading-style", sigc::mem_fun(*this, &Shell::on_reading_style));           // s007
+    m_act_style = add_action("reading-style", sigc::mem_fun(*this, &Shell::on_reading_style));           // s007
     m_act_toc = add_action("contents", sigc::mem_fun(*this, &Shell::on_contents));         // s008
     m_act_marks = add_action("bookmarks", sigc::mem_fun(*this, &Shell::on_bookmarks));
     m_act_mark = add_action("bookmark", sigc::mem_fun(*this, &Shell::on_bookmark_toggle));
     // s008a -- text size from the keyboard: 10% a press, Ctrl+0 back to 100%.
-    add_action("text-bigger",  [this] { set_text_size(std::min(220, m_styles.at(reading_id()).size_pct + 10), false); });
-    add_action("text-smaller", [this] { set_text_size(std::max(60,  m_styles.at(reading_id()).size_pct - 10), false); });
-    add_action("text-reset",   [this] { set_text_size(100, false); });
+    add_action("text-bigger",  [this] { nudge_size(1); });   // s016: on a PDF, its zoom
+    add_action("text-smaller", [this] { nudge_size(-1); });
+    add_action("text-reset",   [this] { nudge_size(0); });
 
     // s007 -- the styles' door; a change restyles the book live, is saved once
     // per idle, and repaints the style window if it is open.
@@ -57,7 +57,12 @@ void Shell::bind_actions() {  // bindings: actions + recents group
 
     // s006 -- the library's door, change hook and journal (the stones' shape).
     m_library.set_door([this] { return m_lib_journal.open(); });
-    m_library.set_on_change([this] { queue_library_repaint(); update_bookmark_ui(); });
+    m_library.set_on_change([this] {
+        queue_library_repaint();
+        update_bookmark_ui();
+        // s016: a shift, or its undo, moves the pages at once.
+        if (m_reader.is_pdf()) m_reader.set_shifts(saved_shifts(m_reader.book()->file()));
+    });
     m_lib_journal.set_on_change([this] { update_undo_ui(); });
     // s005: if the desktop takes us out of fullscreen (a WM key), leave focus mode too.
     property_fullscreened().signal_changed().connect([this] {
@@ -66,7 +71,7 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     bind_reader_input();
     add_action("dump-registry", sigc::mem_fun(*this, &Shell::on_dump_registry));
     add_action("about",         sigc::mem_fun(*this, &Shell::on_about));
-    add_action("convert",       sigc::mem_fun(*this, &Shell::on_convert));   // s014 m6
+    m_act_convert = add_action("convert",       sigc::mem_fun(*this, &Shell::on_convert));   // s014 m6
     add_action("shortcuts",     sigc::mem_fun(*this, &Shell::on_shortcuts));
     add_action("quit",          [this]() { close(); });
 
@@ -154,6 +159,28 @@ void Shell::bind_reader_input() {  // bindings: page keys + wheel
                                        Gdk::ModifierType::SHIFT_MASK);
             const bool none  = mods == Gdk::ModifierType{};
             const bool shift = mods == Gdk::ModifierType::SHIFT_MASK;
+            // s016 -- a PDF: S shifts the left page, Shift+S the right one. Zoomed
+            // in, the arrows move the page and Space goes down it before turning.
+            if (m_reader.is_pdf()) {
+                auto& pdf = m_reader.pdf();
+                if (none && keyval == GDK_KEY_s)  { on_shift_page(pdf.first()); return true; }
+                if (shift && keyval == GDK_KEY_S) { on_shift_page(pdf.last());  return true; }
+                if (pdf.zoom() > 1.0 && (none || (shift && keyval == GDK_KEY_space))) {
+                    const double far = pdf.get_height() * 0.85;
+                    switch (keyval) {
+                        case GDK_KEY_Left:  pdf.pan(-80, 0); return true;
+                        case GDK_KEY_Right: pdf.pan(80, 0);  return true;
+                        case GDK_KEY_Up:    pdf.pan(0, -80); return true;
+                        case GDK_KEY_Down:  pdf.pan(0, 80);  return true;
+                        case GDK_KEY_space:
+                            if (pdf.pan(0, shift ? -far : far)) return true;
+                            break;
+                        case GDK_KEY_Page_Down: case GDK_KEY_KP_Page_Down: if (pdf.pan(0, far)) return true; break;
+                        case GDK_KEY_Page_Up: case GDK_KEY_KP_Page_Up:     if (pdf.pan(0, -far)) return true; break;
+                        default: break;
+                    }
+                }
+            }
             switch (keyval) {
                 case GDK_KEY_Page_Down: case GDK_KEY_KP_Page_Down:
                 case GDK_KEY_Right: case GDK_KEY_Down:
@@ -177,13 +204,17 @@ void Shell::bind_reader_input() {  // bindings: page keys + wheel
     // The wheel turns pages. A mouse notch is 1.0 (WHEEL units); a touchpad
     // streams pixels (SURFACE units), so it turns once per ~80 px of travel.
     auto wheel = Gtk::EventControllerScroll::create();
-    wheel->set_flags(Gtk::EventControllerScroll::Flags::VERTICAL);
+    wheel->set_flags(Gtk::EventControllerScroll::Flags::BOTH_AXES);   // s016: sideways too, on a zoomed PDF
     wheel->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
     wheel->signal_scroll_begin().connect([this] { m_wheel = 0.0; });
     wheel->signal_scroll().connect(
-        [this, w = wheel.get()](double, double dy) {
+        [this, w = wheel.get()](double dx, double dy) {
             if (!m_reader.has_book()) return false;
             const double step = w->get_unit() == Gdk::ScrollUnit::WHEEL ? 1.0 : 80.0;
+            if (m_reader.is_pdf() && m_reader.pdf().zoom() > 1.0) {   // s016: move first, turn at the edge
+                const double px = w->get_unit() == Gdk::ScrollUnit::WHEEL ? 80.0 : 1.0;
+                if (m_reader.pdf().pan(dx * px, dy * px)) { m_wheel = 0.0; return true; }
+            }
             m_wheel += dy;
             if (m_wheel >= step)       { m_wheel = 0.0; m_reader.turn_forward(); }
             else if (m_wheel <= -step) { m_wheel = 0.0; m_reader.turn_back(); }

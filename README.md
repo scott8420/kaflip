@@ -1,6 +1,6 @@
 # Ka-flip
 
-An EPUB reader for GNOME, written in C++23 with gtkmm 4. It has the same
+An EPUB and PDF reader for GNOME, written in C++23 with gtkmm 4. It has the same
 colourful, big-icon look as its sibling utility apps.
 
 Planned:
@@ -26,9 +26,19 @@ Status: early. The app is currently the bare Cairn starter, renamed.
 ./uninstall.sh             # removes exactly what install.sh put down (--purge for settings)
 ```
 
-Dependencies on Fedora: `gtkmm4.0-devel spdlog-devel webkitgtk6.0-devel zlib-ng-compat-devel cmake gcc-c++ ninja-build`
+Dependencies on Fedora: `gtkmm4.0-devel spdlog-devel webkitgtk6.0-devel zlib-ng-compat-devel poppler-glib-devel cmake gcc-c++ ninja-build`
 
-Dependencies on Ubuntu: `libgtkmm-4.0-dev libspdlog-dev libwebkitgtk-6.0-dev zlib1g-dev cmake g++ ninja-build`
+Dependencies on Ubuntu: `libgtkmm-4.0-dev libspdlog-dev libwebkitgtk-6.0-dev zlib1g-dev libpoppler-glib-dev cmake g++ ninja-build`
+
+## PDFs
+
+A PDF is shown **as it was designed**: no restyling, two facing pages, the
+whole page in view (Ctrl+plus zooms). Odd page numbers go on the right. When a
+PDF has lost a blank page, Ka-flip notices from the printed page numbers (or
+the PDF's labels, or its margins) and supplies the blank on screen; the file
+is never changed. When it guesses wrong, right-click the odd page out and
+**Shift this page to the other side** (S for the left page, Shift+S for the
+right): the rest of the book follows, and Ka-flip remembers.
 
 ## Converting books
 

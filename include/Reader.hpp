@@ -3,6 +3,7 @@
 #include "core/Epub.hpp"
 #include "core/Paging.hpp"   // s003
 #include "core/Library.hpp"  // s008: core::Place
+#include "PdfView.hpp"       // s016
 
 #include <sigc++/signal.h>
 
@@ -39,7 +40,8 @@ public:
     bool open(const std::string& file, std::string& error);
     // s008: open at a saved place (falls back to the start when the place's
     // chapter is not in this book any more).
-    bool open(const std::string& file, std::string& error, const std::optional<core::Place>& at);
+    bool open(const std::string& file, std::string& error, const std::optional<core::Place>& at,
+              const std::vector<int>& shifts = {});   // s016: a PDF's shifted pages
 
     bool               has_book() const { return m_book != nullptr; }
     const core::Book*  book() const { return m_book.get(); }
@@ -86,6 +88,21 @@ public:
     // never flashes white while a chapter loads.
     void set_book_css(const std::string& css, const std::string& page);
 
+    // s016 -- a PDF: shown as designed by PdfView, in the web view's place. The
+    // book is then a core::Book of pages (Book::fixed); everything above works
+    // on it, a "chapter" being a page. The Shell asks is_pdf() only where a PDF
+    // differs: no reading style, a zoom instead of a text size, page shifts.
+    bool is_pdf() const { return m_book && m_book->fixed(); }
+    PdfView&       pdf() { return m_pdf; }
+    const PdfView& pdf() const { return m_pdf; }
+    void set_shifts(const std::vector<int>& s) { m_pdf.set_shifts(s); }
+    // How far through the book the end of what is on screen is: 0..1, or -1
+    // until the page has reported.
+    double progress() const;
+    // The spine index the Contents list goes by (a PDF: the last page on view,
+    // so a chapter that opens on the right-hand page is the one named).
+    int toc_spot() const { return is_pdf() ? m_pdf.last() : m_chapter; }
+
     // Book opened, or the chapter moved (by us or by a link in the page).
     sigc::signal<void()>& signal_changed() { return m_changed; }
     // s005: a plain click in the page -- "back", "forward" or "center" (the
@@ -105,6 +122,8 @@ private:
     void run_js(const std::string& code);
 
     WebKitWebView*              m_view = nullptr;   // owned by the GTK tree (managed)
+    PdfView                     m_pdf;              // s016: one of the two shows
+    void on_pdf_changed();
     std::unique_ptr<core::Book> m_book;
     unsigned                    m_token = 0;        // bumps per book: no cross-book cache hits
     int                         m_chapter = -1;

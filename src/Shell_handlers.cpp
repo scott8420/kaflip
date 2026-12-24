@@ -54,9 +54,11 @@ void Shell::on_open_book() {  // handler: EPUB file chooser -> open_book
     dialog->set_title("Open a book");
     auto filters = Gio::ListStore<Gtk::FileFilter>::create();
     auto epub = Gtk::FileFilter::create();
-    epub->set_name("EPUB books");
+    epub->set_name("Books (EPUB, PDF)");
     epub->add_mime_type("application/epub+zip");
     epub->add_suffix("epub");
+    epub->add_mime_type("application/pdf");   // s016
+    epub->add_suffix("pdf");
     filters->append(epub);
     auto all = Gtk::FileFilter::create();
     all->set_name("All files");
@@ -107,7 +109,7 @@ void Shell::on_reading_style() {  // handler
         m_style_dialog->set_transient_for(*this);
     }
     // s010: the book on screen, so the window can give it its own style.
-    if (const core::Book* b = m_reader.book())
+    if (const core::Book* b = m_reader.book(); b && !b->fixed())   // s016: a PDF has no style of its own
         m_style_dialog->set_book(m_style_book, b->meta().title.empty()
             ? std::filesystem::path(m_style_book).stem().string() : b->meta().title);
     m_style_dialog->edit(m_focus ? core::Styles::kFocus : core::Styles::kReading);
@@ -143,7 +145,7 @@ void Shell::on_library_menu(Gtk::Widget& tile, const std::string& path, double x
     remove->set_has_frame(false);
     for (auto* b : {read, convert, remove}) b->get_child()->set_halign(Gtk::Align::START);
     box->append(*read);
-    box->append(*convert);
+    if (!core::is_pdf(path)) box->append(*convert);   // s016: a PDF is not converted
     box->append(*remove);
     pop->set_child(*box);
     pop->set_parent(tile);
@@ -223,7 +225,7 @@ void Shell::open_nav(bool marks_tab) {  // helper
     list->set_selection_mode(Gtk::SelectionMode::SINGLE);
     list->set_activate_on_single_click(true);
     const auto& toc = b->toc();
-    const int here = core::toc_index_for(toc, m_reader.chapter());
+    const int here = core::toc_index_for(toc, m_reader.toc_spot());
     Gtk::ListBoxRow* here_row = nullptr;
     for (std::size_t i = 0; i < toc.size(); ++i) {
         const auto& e = toc[i];
@@ -363,9 +365,7 @@ void Shell::on_bookmark_toggle() {  // handler
         core::library::note_opened(m_library, covers::describe(*b, path));
     const auto item = m_library.get(core::Library::book_id(path));
     if (!item) return;
-    const bool last = m_reader.page() + 1 >= m_reader.page_count();
-    const auto ids = core::library::marks_between(*item, at->href, m_reader.page_start(),
-                                                  last ? -1 : m_reader.page_end());
+    const auto ids = marks_here(*item);
     if (!ids.empty()) {
         for (int id : ids) core::library::remove_bookmark(m_lib_journal, m_library, path, id);
         return;
@@ -376,7 +376,45 @@ void Shell::on_bookmark_toggle() {  // handler
     mk.title = where_title();
     if (mk.title.empty()) mk.title = "Chapter " + std::to_string(m_reader.chapter() + 1);
     mk.snippet = m_reader.snippet();
+    if (m_reader.is_pdf()) {   // s016: a page is known by its number
+        const std::string n = m_reader.pdf().name_of(m_reader.chapter());
+        const std::string pg = "Page " + (n.empty() ? std::to_string(m_reader.chapter() + 1) : n);
+        if (where_title().empty()) mk.title = pg;
+        else mk.snippet = pg;
+    }
     core::library::add_bookmark(m_lib_journal, m_library, path, mk);
+}
+
+// s016 -- the odd page out goes to the other side and the rest of the book
+// follows. A choice you made about the book, so an undo step; the library's
+// change hook moves the pages.
+void Shell::on_shift_page(int page) {  // handler
+    if (!m_reader.is_pdf() || page < 0 || !m_reader.pdf().two_up()) return;
+    if (m_reader.pdf().left() == page && m_reader.pdf().is_alone_wide(page)) return;
+    const std::string path = m_reader.book()->file();
+    if (!m_library.has_book(path))   // removed from the library while open
+        core::library::note_opened(m_library, covers::describe(*m_reader.book(), path));
+    m_reader.pdf().hold(page);       // the shifted page stays on screen
+    core::library::shift_page(m_lib_journal, m_library, path, page);
+}
+
+void Shell::on_pdf_menu(int page, bool blank, double x, double y) {  // handler
+    if (!m_reader.is_pdf()) return;
+    auto pop = Gtk::make_managed<Gtk::Popover>();
+    auto shift = Gtk::make_managed<Gtk::Button>(blank ? "Take out this blank page"
+                                                       : "Shift this page to the other side");
+    shift->set_has_frame(false);
+    if (!blank) shift->set_tooltip_text(m_reader.pdf().left() == page ? "S" : "Shift+S");
+    shift->set_sensitive(m_reader.pdf().two_up() && !m_reader.pdf().is_alone_wide(page));
+    pop->set_child(*shift);
+    pop->set_parent(m_reader.pdf());
+    pop->set_pointing_to(Gdk::Rectangle(int(x), int(y), 1, 1));
+    shift->signal_clicked().connect([this, pop, page] { pop->popdown(); on_shift_page(page); });
+    pop->signal_closed().connect([this, pop] {
+        m_reader.focus_page();
+        Glib::signal_idle().connect_once([pop] { pop->unparent(); });
+    });
+    pop->popup();
 }
 
 void Shell::on_focus_mode() { set_focus_mode(!m_focus); }  // handler: F11 (s005)
@@ -436,14 +474,15 @@ void Shell::on_shortcuts() {  // handler: open the keyboard reference
 // s014 m6 -- Convert...: the book on screen when reading, else every book in
 // the library. A cover's menu converts that one book (on_library_menu).
 void Shell::on_convert() {  // handler
-    if (const core::Book* b = m_reader.book(); b && m_stack.get_visible_child_name() == "reader") {
+    if (const core::Book* b = m_reader.book(); b && !b->fixed() && m_stack.get_visible_child_name() == "reader") {
         const std::string t = b->meta().title.empty() ? std::filesystem::path(b->file()).stem().string()
                                                       : b->meta().title;
         convert_books({b->file()}, t);
         return;
     }
     std::vector<std::string> all;
-    for (const auto& b : m_library.books()) all.push_back(b.path);
+    for (const auto& b : m_library.books())
+        if (!core::is_pdf(b.path)) all.push_back(b.path);   // s016: PDFs stay as they were designed
     // The label first: arguments are evaluated in no fixed order, and `all` moves.
     const std::string what = all.empty() ? "Your library is empty \u2014 choose a folder of books"
                                          : "Your library \u2014 " + std::to_string(all.size()) +

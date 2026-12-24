@@ -89,6 +89,8 @@ scrolledwindow, viewport { background: transparent; }
   background-color: #ffffff;
   box-shadow: 0 10px 34px rgba(0,0,0,0.45), 0 0 0 1px rgba(255,255,255,0.06);
 }
+/* s016: around a PDF, the desk -- not the white of the web card. */
+.book-card.pdf { background-color: #23282b; }
 window.kaflip.focus .reader-page { padding: 0; }
 window.kaflip.focus .book-card { border-radius: 0; box-shadow: none; background-color: #0f1719; }
 

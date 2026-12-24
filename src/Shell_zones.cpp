@@ -179,6 +179,7 @@ void Shell::build_reader_page() {  // zone: the Reader page
 
     m_reader.signal_changed().connect(sigc::mem_fun(*this, &Shell::update_reader_ui));
     m_reader.signal_tap().connect(sigc::mem_fun(*this, &Shell::on_reader_tap));   // s005
+    m_reader.pdf().signal_menu().connect(sigc::mem_fun(*this, &Shell::on_pdf_menu));   // s016
 
     // s005 -- the focus HUD: a pill that fades in over the bottom of the book.
     // Its buttons never take the keyboard, so Page Down keeps working.
@@ -242,7 +243,7 @@ void Shell::build_hero() {  // zone: the hero
     orb->set_pixel_size(144);
     auto title = Gtk::make_managed<Gtk::Label>("Ka-flip");
     title->add_css_class("hero-title");
-    auto blurb = Gtk::make_managed<Gtk::Label>("Open an EPUB to start reading.");
+    auto blurb = Gtk::make_managed<Gtk::Label>("Open an EPUB or a PDF to start reading.");
     blurb->add_css_class("hero-blurb");
     auto open = Gtk::make_managed<Gtk::Button>("Open a book\u2026");
     open->add_css_class("suggested-action");
@@ -277,7 +278,7 @@ void Shell::build_library_page() {  // zone: the Library
     spacer->set_hexpand(true);
     auto add = Gtk::make_managed<Gtk::Button>("Add folder\u2026");
     add->set_action_name("win.add-folder");
-    add->set_tooltip_text("Add every EPUB in a folder (and its subfolders)");
+    add->set_tooltip_text("Add every EPUB and PDF in a folder (and its subfolders)");
     add->set_valign(Gtk::Align::CENTER);
     auto open = Gtk::make_managed<Gtk::Button>("Open a book\u2026");
     open->add_css_class("suggested-action");
@@ -373,7 +374,7 @@ void Shell::build_library_page() {  // zone: the Library
     m_lib_empty.set_valign(Gtk::Align::CENTER);
     auto e1 = Gtk::make_managed<Gtk::Label>("Your library is empty");
     e1->add_css_class("hero-title");
-    auto e2 = Gtk::make_managed<Gtk::Label>("Add a folder of EPUBs, or open a book -- it lands here.");
+    auto e2 = Gtk::make_managed<Gtk::Label>("Add a folder of EPUBs and PDFs, or open a book -- it lands here.");
     e2->add_css_class("hero-blurb");
     m_lib_empty.append(*e1);
     m_lib_empty.append(*e2);
@@ -392,7 +393,7 @@ void Shell::build_library_page() {  // zone: the Library
         const auto n = found.size();
         const bool added = core::library::add_folder(m_lib_journal, m_library, folder, std::move(found));
         m_lib_said.set_text(added ? "Added " + std::to_string(n) + " book(s) from " + folder + "  (Ctrl+Z takes them back)"
-                                  : folder + " is already in the library");
+                                  : "Nothing new in " + folder);
         m_lib_said.set_visible(true);
     });
 

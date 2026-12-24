@@ -1,8 +1,8 @@
 #pragma once
 // Scanner -- adds a folder's books off the main thread (s006; REQUIREMENTS:
 // long jobs run in the background with a "working on ..." bar, so the app
-// never looks hung). The worker walks the folder (core::scan_epubs), opens
-// each EPUB for its title / author / cover (Covers), and hands progress and
+// never looks hung). The worker walks the folder (core::scan_books), opens
+// each EPUB or PDF for its title / author / cover (Covers), and hands progress and
 // the finished list back to the main loop through a Glib::Dispatcher. The UI
 // then makes the ONE undo step (core::library::add_folder) -- the worker never
 // touches the library.

@@ -53,6 +53,7 @@ struct LibItem {
     std::string  folder;    // book: the folder that brought it ("" = opened directly)
     std::int64_t added = 0; // arrival order
     std::vector<Bookmark> marks;   // s008: book only, in reading order
+    std::vector<int> shifts;       // s016: a PDF's pages you moved to the other side (core/Pairing)
     bool operator==(const LibItem&) const = default;
 };
 
@@ -143,8 +144,8 @@ namespace library {
 void note_opened(Library& lib, LibItem book);
 
 // One step: the folder and the books found under it. Books already in the
-// library are left as they are (not re-owned by the folder). False: nothing to
-// add (the folder is already there).
+// library are left as they are (not re-owned by the folder). A folder already
+// there brings only what is new in it (s016). False: nothing new.
 bool add_folder(LibraryJournal& j, Library& lib, const std::string& folder,
                 std::vector<LibItem> books);
 
@@ -155,6 +156,9 @@ bool remove_book(LibraryJournal& j, Library& lib, const std::string& path);
 // library or a bookmark already sits at that exact place. remove: by id.
 bool add_bookmark(LibraryJournal& j, Library& lib, const std::string& path, Bookmark mark);
 bool remove_bookmark(LibraryJournal& j, Library& lib, const std::string& path, int id);
+// s016 -- a PDF's page to the other side of the opening, everything after it
+// following (core/Pairing). The same page again puts it back. One step.
+bool shift_page(LibraryJournal& j, Library& lib, const std::string& path, int page);
 // The ids of the book's bookmarks inside [from, to) of chapter `href` (the
 // page on screen). to < 0 = to the end of the chapter.
 std::vector<int> marks_between(const LibItem& book, const std::string& href, int from, int to);
@@ -186,6 +190,9 @@ const std::vector<Verb>& verbs();
 // Every *.epub under `dir` (any case), recursively, hidden folders skipped,
 // sorted. Unreadable folders are skipped, not fatal.
 std::vector<std::string> scan_epubs(const std::string& dir);
+// s016: the same walk for everything Ka-flip can read: *.epub and *.pdf.
+std::vector<std::string> scan_books(const std::string& dir);
+bool is_pdf(const std::string& path);   // by its name
 
 // A stable cache file name for a book's cover thumbnail: changes when the file
 // does (size or mtime), so a replaced book gets a fresh cover.

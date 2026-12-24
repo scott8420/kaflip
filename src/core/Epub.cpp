@@ -1,5 +1,6 @@
 #include "core/Epub.hpp"
 
+#include "core/Pairing.hpp"   // s016: page_path
 #include "core/Progress.hpp"
 
 #include <pugixml.hpp>
@@ -297,6 +298,18 @@ bool Book::load() {
     }
     for (auto& e : m_toc) e.spine = e.path.empty() ? -1 : spine_index_of(e.path);
     return true;
+}
+
+void Book::set_pages(const std::string& file, BookMeta meta, int pages, std::vector<TocEntry> toc) {
+    *this = Book{};
+    m_fixed = true;
+    m_file = file;
+    m_meta = std::move(meta);
+    for (int i = 0; i < pages; ++i) m_spine.push_back({page_path(i), page_path(i), "application/pdf", true});
+    m_lengths.assign(static_cast<std::size_t>(std::max(0, pages)), 1);   // a page is a page
+    m_measured = true;
+    m_toc = std::move(toc);
+    m_toc_source = m_toc.empty() ? "" : "pdf";
 }
 
 const std::vector<int>& Book::text_lengths() const {

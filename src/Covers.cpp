@@ -1,10 +1,13 @@
 #include "Covers.hpp"
+#include "PdfDoc.hpp"   // s016
 
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <glib.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cairomm/context.h>
 #include <filesystem>
 
 namespace kaflip::covers {
@@ -23,7 +26,7 @@ std::string cache_dir() {
 }
 
 std::string thumbnail(const core::Book& book, const std::string& file) {
-    if (book.cover_path().empty()) return {};
+    if (book.cover_path().empty() && !book.fixed()) return {};
     std::error_code ec;
     const auto size = fs::file_size(file, ec);
     if (ec) return {};
@@ -32,6 +35,25 @@ std::string thumbnail(const core::Book& book, const std::string& file) {
     const auto secs = std::chrono::duration_cast<std::chrono::seconds>(mtime.time_since_epoch()).count();
     const std::string out = (fs::path(cache_dir()) / core::cover_key(file, size, secs)).string();
     if (fs::exists(out, ec)) return out;
+
+    if (book.fixed()) {   // s016: a PDF's cover is its first page
+        PdfDoc doc;
+        std::string why;
+        if (!doc.open(file, why)) return {};
+        const auto size1 = doc.outline_clues().front();
+        const double k = std::max(kThumbW / size1.width, kThumbH / size1.height);
+        const int w = std::max(kThumbW, int(std::ceil(size1.width * k))), h = std::max(kThumbH, int(std::ceil(size1.height * k)));
+        const auto page = doc.render(0, w, h);
+        auto thumb = Cairo::ImageSurface::create(Cairo::Surface::Format::RGB24, kThumbW, kThumbH);
+        auto cr = Cairo::Context::create(thumb);
+        cr->set_source(page, -(w - kThumbW) / 2, -(h - kThumbH) / 2);
+        cr->paint();
+        fs::create_directories(cache_dir(), ec);
+        const std::string tmp = out + ".tmp";
+        try { thumb->write_to_png(tmp); } catch (...) { return {}; }
+        fs::rename(tmp, out, ec);
+        return ec ? std::string{} : out;
+    }
 
     auto bytes = book.read(book.cover_path());
     if (!bytes || bytes->empty()) return {};

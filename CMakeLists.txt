@@ -14,6 +14,8 @@ find_package(spdlog REQUIRED)
 # s002 -- the EPUB engine. WebKitGTK renders (the app only); zlib inflates the
 # zip (the core only). Fedora: webkitgtk6.0-devel zlib-ng-compat-devel.
 pkg_check_modules(WEBKIT REQUIRED webkitgtk-6.0)
+# s016 -- PDF pages (the app only; the pairing rules are core and need no poppler).
+pkg_check_modules(POPPLER REQUIRED poppler-glib)
 find_package(ZLIB REQUIRED)
 
 # ── kaflip_core -- the GTK-free core (the model side of the one real seam) ──────
@@ -55,6 +57,8 @@ add_library(kaflip_core STATIC
     src/core/Library.cpp
     # s007 -- reading style: presets, the book stylesheet, the undoable store.
     src/core/ReadingStyle.cpp
+    # s016 -- PDFs: which pages face each other, and what a printed number is.
+    src/core/Pairing.cpp
     # Vendored pugixml 1.14 (MIT), compiled into the core and nowhere else.
     third_party/pugixml/pugixml.cpp
 )
@@ -128,6 +132,9 @@ add_executable(kaflip
     src/Log.cpp
     # s002 -- the reading surface: a WebKitWebView fed by the kaflip-book: scheme.
     src/Reader.cpp
+    # s016 -- PDFs: poppler behind one file, and the view that shows an opening.
+    src/PdfDoc.cpp
+    src/PdfView.cpp
     # s006 -- the library: cover thumbnails (gdk-pixbuf) + the background folder scan.
     src/Covers.cpp
     src/Scanner.cpp
@@ -136,8 +143,8 @@ add_executable(kaflip
     # s014 m6 -- Convert...: EPUB -> ODT / RTF / DOCX over core/Convert, on a worker thread.
     src/ConvertDialog.cpp
 )
-target_include_directories(kaflip PRIVATE include ${GTKMM_INCLUDE_DIRS} ${WEBKIT_INCLUDE_DIRS})
+target_include_directories(kaflip PRIVATE include ${GTKMM_INCLUDE_DIRS} ${WEBKIT_INCLUDE_DIRS} ${POPPLER_INCLUDE_DIRS})
 target_compile_definitions(kaflip PRIVATE KAFLIP_VERSION="${PROJECT_VERSION}")   # s010: About
-target_link_libraries(kaflip     PRIVATE ${GTKMM_LIBRARIES} ${WEBKIT_LIBRARIES} kaflip_core spdlog::spdlog)
-target_link_directories(kaflip   PRIVATE ${GTKMM_LIBRARY_DIRS} ${WEBKIT_LIBRARY_DIRS})
+target_link_libraries(kaflip     PRIVATE ${GTKMM_LIBRARIES} ${WEBKIT_LIBRARIES} ${POPPLER_LIBRARIES} kaflip_core spdlog::spdlog Threads::Threads)
+target_link_directories(kaflip   PRIVATE ${GTKMM_LIBRARY_DIRS} ${WEBKIT_LIBRARY_DIRS} ${POPPLER_LIBRARY_DIRS})
 target_compile_options(kaflip    PRIVATE ${GTKMM_CFLAGS_OTHER} ${WEBKIT_CFLAGS_OTHER})

@@ -161,7 +161,7 @@ bool Shell::open_book(const std::string& path) {  // helper: open + remember + r
     const std::string was = m_style_book;
     m_style_book = path;
     apply_style();
-    if (!m_reader.open(path, error, m_library.place(path))) {   // s008: where you left off
+    if (!m_reader.open(path, error, m_library.place(path), saved_shifts(path))) {   // s008: where you left off
         m_style_book = was;
         apply_style();
         auto alert = Gtk::AlertDialog::create("Could not open this book");
@@ -169,6 +169,7 @@ bool Shell::open_book(const std::string& path) {  // helper: open + remember + r
         alert->show(*this);
         return false;
     }
+    apply_style();   // s016: the slider is a PDF's zoom, or the text size
     note_recent(path);
     // s006: an opened book joins the library (a side effect, like recents --
     // not an undo step), with its cover thumbnail made now if it is new.
@@ -176,7 +177,7 @@ bool Shell::open_book(const std::string& path) {  // helper: open + remember + r
         core::library::note_opened(m_library, covers::describe(*b, path));
     m_library.set_opened(path, static_cast<std::int64_t>(std::time(nullptr)));   // s011: "Recently read"
     if (m_library.sort() == core::SortBy::Recent) m_lib_tiles_stale = true;     // re-order on the way back
-    if (m_style_dialog && m_reader.book()) {   // s010: the style window follows the book
+    if (m_style_dialog && m_reader.book() && !m_reader.is_pdf()) {   // s010: the style window follows the book
         const std::string& t = m_reader.book()->meta().title;
         m_style_dialog->set_book(path, t.empty() ? std::filesystem::path(path).stem().string() : t);
     }
@@ -195,6 +196,10 @@ void Shell::update_reader_ui() {  // helper: title, "3 of 12", grey prev/next
     if (m_act_focus) m_act_focus->set_enabled(m_reader.has_book());   // s005
     if (m_act_toc) m_act_toc->set_enabled(m_reader.has_book());   // s008
     if (m_act_marks) m_act_marks->set_enabled(m_reader.has_book());
+    const bool reading_pdf = m_reader.is_pdf() && m_stack.get_visible_child_name() == "reader";   // s016
+    if (m_act_style) m_act_style->set_enabled(!reading_pdf);
+    if (m_act_convert) m_act_convert->set_enabled(!reading_pdf);
+    m_style_button.set_tooltip_text(reading_pdf ? "A PDF is shown as it was designed" : "Reading style (Ctrl+,)");
     note_place();
     update_bookmark_ui();
     const core::Book* b = m_reader.book();
@@ -213,11 +218,14 @@ void Shell::update_reader_ui() {  // helper: title, "3 of 12", grey prev/next
     if (where.empty())
         where = "Chapter " + std::to_string(m_reader.chapter() + 1) + " of " +
                 std::to_string(m_reader.chapter_count());
-    if (m_reader.page_count() > 0)
+    if (m_reader.is_pdf()) {   // s016: "The Red Door · pages 46-47"
+        where = where_title();
+        where += (where.empty() ? "" : "  \u00b7  ") + m_reader.pdf().where();
+    } else if (m_reader.page_count() > 0)
         where += "  \u00b7  page " + std::to_string(m_reader.page() + 1) + " of " +
                  std::to_string(m_reader.page_count());
-    if (m_reader.page_end() >= 0)   // s009: the whole book
-        where += "  \u00b7  " + core::percent_text(b->progress(m_reader.chapter(), m_reader.page_end()));
+    if (m_reader.progress() >= 0)   // s009: the whole book
+        where += "  \u00b7  " + core::percent_text(m_reader.progress());
     if (!b->meta().creators.empty()) where = b->meta().creators.front() + "  \u00b7  " + where;
     m_chapter_label.set_text(where);
     m_hud_label.set_text(where);   // s005: the focus HUD says the same
@@ -231,8 +239,8 @@ void Shell::note_place() {  // helper
     const auto at = m_reader.place();
     if (!b || !at || b->file().empty()) return;
     // s009: and how far through the book (through the end of the page on screen).
-    if (m_reader.page_end() >= 0) {
-        const double p = b->progress(m_reader.chapter(), m_reader.page_end());
+    if (m_reader.progress() >= 0) {
+        const double p = m_reader.progress();
         if (m_library.progress(b->file()) != p) {
             m_library.set_progress(b->file(), p);
             m_lib_tiles_stale = true;
@@ -262,9 +270,7 @@ void Shell::update_bookmark_ui() {  // helper
     bool marked = false;
     if (ready)
         if (auto item = m_library.get(core::Library::book_id(b->file()))) {
-            const bool last = m_reader.page() + 1 >= m_reader.page_count();
-            marked = !core::library::marks_between(*item, at->href, m_reader.page_start(),
-                                                   last ? -1 : m_reader.page_end()).empty();
+            marked = !marks_here(*item).empty();
         }
     m_mark_button.set_icon_name(marked ? "kaflip-bookmarked-symbolic" : "kaflip-bookmark-symbolic");
     m_mark_button.set_tooltip_text(marked ? "Remove this page's bookmark (Ctrl+B)" : "Bookmark this page (Ctrl+B)");
@@ -277,7 +283,7 @@ void Shell::update_bookmark_ui() {  // helper
 std::string Shell::where_title() const {  // helper
     const core::Book* b = m_reader.book();
     if (!b) return {};
-    const int i = core::toc_index_for(b->toc(), m_reader.chapter());
+    const int i = core::toc_index_for(b->toc(), m_reader.toc_spot());
     if (i < 0) return {};
     std::string t = b->toc()[static_cast<std::size_t>(i)].title;
     if (g_utf8_strlen(t.c_str(), -1) > 60) {
@@ -302,6 +308,7 @@ void Shell::select_tab(const std::string& id) {  // helper
             m_rail.select_row(*row);
     m_syncing = false;
     update_undo_ui();   // s006: the page decides which journal Ctrl+Z means
+    update_reader_ui();   // s016: Reading style and Convert are off while a PDF shows
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -527,10 +534,15 @@ void Shell::apply_style() {  // helper: the book sheet from the active style
     const core::ReadingStyle& r = m_styles.at(reading_id());
     const core::ReadingStyle s = m_focus ? core::focus_effective(r, m_styles.at(core::Styles::kFocus)) : r;
     m_reader.set_book_css(core::book_css(s), s.page);
-    // The size sliders show the Reading size (the one both modes use).
+    // The size sliders show the Reading size (the one both modes use) -- or,
+    // on a PDF, its zoom: 100 is the whole page (s016).
     m_size_painting = true;
-    m_size_scale.set_value(r.size_pct);
-    m_hud_size.set_value(r.size_pct);
+    const bool pdf = m_reader.is_pdf();
+    for (auto* sc : {&m_size_scale, &m_hud_size}) {
+        sc->set_range(pdf ? 100 : 60, pdf ? 400 : 220);
+        sc->set_value(pdf ? m_reader.pdf().zoom() * 100 : r.size_pct);
+        sc->set_tooltip_text(std::string(pdf ? "Zoom" : "Text size") + " (Ctrl+plus / Ctrl+minus / Ctrl+0)");
+    }
     m_size_painting = false;
 }
 
@@ -538,9 +550,39 @@ std::string Shell::style_file() const {  // helper: XDG config (a setting, not d
     return (std::filesystem::path(Glib::get_user_config_dir()) / "kaflip" / "style.json").string();
 }
 
+void Shell::nudge_size(int dir) {  // helper
+    if (dir == 0) return set_text_size(100, false);
+    if (m_reader.is_pdf()) return set_text_size(int(std::lround(m_reader.pdf().zoom() * 100)) + 25 * dir, false);
+    set_text_size(std::clamp(m_styles.at(reading_id()).size_pct + 10 * dir, 60, 220), false);
+}
+
+std::vector<int> Shell::saved_shifts(const std::string& path) const {  // helper
+    const auto item = m_library.get(core::Library::book_id(path));
+    return item ? item->shifts : std::vector<int>{};
+}
+
+// The bookmarks on the page on screen; on a PDF, on either facing page.
+std::vector<int> Shell::marks_here(const core::LibItem& item) const {  // helper
+    if (m_reader.is_pdf()) {
+        std::vector<int> ids;
+        for (int p = m_reader.pdf().first(); p >= 0 && p <= m_reader.pdf().last(); ++p)
+            for (int id : core::library::marks_between(item, core::page_path(p), 0, -1)) ids.push_back(id);
+        return ids;
+    }
+    const auto at = m_reader.place();
+    if (!at) return {};
+    const bool last = m_reader.page() + 1 >= m_reader.page_count();
+    return core::library::marks_between(item, at->href, m_reader.page_start(), last ? -1 : m_reader.page_end());
+}
+
 // s008a -- text size from the bar, the HUD or Ctrl +/-/0: the Reading
 // style's size, one undo step per drag (merged), in the style journal.
 void Shell::set_text_size(int pct, bool merge) {  // helper
+    if (m_reader.is_pdf()) {   // s016: a zoom is a view, not a choice to undo
+        m_reader.pdf().set_zoom(pct / 100.0);
+        apply_style();
+        return;
+    }
     const core::Styles::Id id = reading_id();   // s010: the book's own, or yours
     core::ReadingStyle n = m_styles.at(id);
     n.size_pct = pct;

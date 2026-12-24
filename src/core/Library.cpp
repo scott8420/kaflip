@@ -1,5 +1,6 @@
 #include "core/Library.hpp"
 
+#include "core/Pairing.hpp"   // s016: toggled_shift
 #include "json.hpp"   // vendored nlohmann/json (third_party/, core-private)
 
 #include <algorithm>
@@ -183,6 +184,7 @@ std::string Library::to_json() const {
                               {"title", m.title}, {"snippet", m.snippet}});
             e["marks"] = ms;
         }
+        if (!v.shifts.empty()) e["shifts"] = v.shifts;   // s016
         arr.push_back(e);
     }
     json places = json::object();   // s008
@@ -226,6 +228,9 @@ bool Library::from_json(const std::string& text) {
                 b.snippet = m.value("snippet", std::string());
                 if (!b.at.href.empty()) v.marks.push_back(std::move(b));
             }
+        if (e.contains("shifts") && e["shifts"].is_array())   // s016
+            for (const auto& s : e["shifts"])
+                if (s.is_number_integer() && s.get<int>() >= 0) v.shifts.push_back(s.get<int>());
         if (v.path.empty()) continue;
         put(v.kind == LibItem::Kind::Folder ? folder_id(v.path) : book_id(v.path), v);
     }
@@ -280,6 +285,7 @@ void note_opened(Library& lib, LibItem book) {
         book.folder = old->folder;
         book.added  = old->added;
         book.marks  = old->marks;   // s008
+        book.shifts = old->shifts;  // s016
         if (book.cover.empty()) book.cover = old->cover;
         if (*old == book) return;
     } else {
@@ -291,14 +297,15 @@ void note_opened(Library& lib, LibItem book) {
 bool add_folder(LibraryJournal& j, Library& lib, const std::string& folder,
                 std::vector<LibItem> books) {
     const auto fid = Library::folder_id(folder);
-    if (lib.get(fid)) return false;
+    const bool again = lib.get(fid).has_value();   // s016: only what is new in it
     std::int64_t n = lib.next_added();
     LibItem f;
     f.kind  = LibItem::Kind::Folder;
     f.path  = folder;
     f.title = fs::path(folder).filename().string();
     f.added = n++;
-    std::vector<Library::Id> ids{fid};
+    std::vector<Library::Id> ids;
+    if (!again) ids.push_back(fid);
     std::vector<LibItem> fresh;
     for (auto& b : books) {
         if (lib.has_book(b.path)) continue;
@@ -308,9 +315,10 @@ bool add_folder(LibraryJournal& j, Library& lib, const std::string& folder,
         ids.push_back(Library::book_id(b.path));
         fresh.push_back(std::move(b));
     }
-    const std::string label = "Add folder “" + f.title + "”";
+    if (ids.empty()) return false;
+    const std::string label = again ? "Add new books from “" + f.title + "”" : "Add folder “" + f.title + "”";
     return j.run(label, ids, [&]() {
-        lib.put(fid, f);
+        if (!again) lib.put(fid, f);
         for (const auto& b : fresh) lib.put(Library::book_id(b.path), b);
     });
 }
@@ -354,6 +362,14 @@ bool remove_bookmark(LibraryJournal& j, Library& lib, const std::string& path, i
     const std::string label = "Remove bookmark" + (it->title.empty() ? std::string() : " “" + it->title + "”");
     b->marks.erase(it);
     return j.run(label, {id}, [&]() { lib.put(id, *b); });
+}
+
+bool shift_page(LibraryJournal& j, Library& lib, const std::string& path, int page) {   // s016
+    const auto id = Library::book_id(path);
+    auto b = lib.get(id);
+    if (!b || page < 0) return false;
+    b->shifts = toggled_shift(std::move(b->shifts), page);
+    return j.run("Shift page", {id}, [&]() { lib.put(id, *b); });
 }
 
 // s011 -- search. UTF-8 in, UTF-8 out: ASCII lowered; the two-byte Latin-1
@@ -457,6 +473,9 @@ const std::vector<Verb>& verbs() {
         {"remove bookmark", [](LibraryJournal& j, Library& l) {   // s008: the fixture's one.epub carries bookmark 1
              remove_bookmark(j, l, "/books/one.epub", 1);
          }},
+        {"shift page", [](LibraryJournal& j, Library& l) {   // s016
+             shift_page(j, l, "/books/two.epub", 46);
+         }},
     };
     return kVerbs;
 }
@@ -466,7 +485,10 @@ const std::vector<Verb>& verbs() {
 // ─────────────────────────────────────────────────────────────────────────────
 // Scanning + the cache key
 // ─────────────────────────────────────────────────────────────────────────────
-std::vector<std::string> scan_epubs(const std::string& dir) {
+bool is_pdf(const std::string& path) { return lower(fs::path(path).extension().string()) == ".pdf"; }
+
+namespace {
+std::vector<std::string> scan(const std::string& dir, bool pdfs) {
     std::vector<std::string> out;
     std::error_code ec;
     fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
@@ -479,12 +501,16 @@ std::vector<std::string> scan_epubs(const std::string& dir) {
             if (it->is_directory(ec)) it.disable_recursion_pending();
             continue;
         }
-        if (it->is_regular_file(ec) && lower(p.extension().string()) == ".epub")
+        if (it->is_regular_file(ec) && (lower(p.extension().string()) == ".epub" || (pdfs && is_pdf(p.string()))))
             out.push_back(p.string());
     }
     std::sort(out.begin(), out.end());
     return out;
 }
+}  // namespace
+
+std::vector<std::string> scan_epubs(const std::string& dir) { return scan(dir, false); }
+std::vector<std::string> scan_books(const std::string& dir) { return scan(dir, true); }
 
 std::string cover_key(const std::string& path, std::uintmax_t size, std::int64_t mtime) {
     // FNV-1a 64 over path | size | mtime. Not security, just a stable name.

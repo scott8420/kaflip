@@ -182,6 +182,27 @@ Reader::Reader()
     view->set_vexpand(true);
     view->set_hexpand(true);
     append(*view);
+
+    // s016 -- the PDF view, hidden until a PDF opens.
+    m_pdf.set_visible(false);
+    append(m_pdf);
+    m_pdf.signal_changed().connect(sigc::mem_fun(*this, &Reader::on_pdf_changed));
+    m_pdf.signal_tap().connect([this](const std::string& zone) { m_tap.emit(zone); });
+}
+
+void Reader::on_pdf_changed() {   // s016: the view's place, in the Reader's own terms
+    if (!is_pdf()) return;
+    m_chapter = m_pdf.first();
+    m_page = 0;
+    m_page_count = 1;
+    m_start = m_mark = 0;
+    m_end = 1;
+    m_changed.emit();
+}
+
+double Reader::progress() const {
+    if (!m_book || m_end < 0) return -1;
+    return is_pdf() ? m_book->progress(m_pdf.last(), 1) : m_book->progress(m_chapter, m_end);
 }
 
 Reader::~Reader() {
@@ -197,7 +218,30 @@ bool Reader::open(const std::string& file, std::string& error) {
     return open(file, error, std::nullopt);
 }
 
-bool Reader::open(const std::string& file, std::string& error, const std::optional<core::Place>& at) {
+bool Reader::open(const std::string& file, std::string& error, const std::optional<core::Place>& at,
+                  const std::vector<int>& shifts) {
+    if (PdfDoc::looks_like(file)) {   // s016
+        PdfDoc doc;
+        if (!doc.open(file, error)) {
+            if (auto lg = log::get(log::Area::Book)) lg->warn("open '{}': {}", file, error);
+            return false;
+        }
+        m_book = std::make_unique<core::Book>();
+        doc.describe(*m_book);
+        ++m_token;
+        if (auto lg = log::get(log::Area::Book))
+            lg->info("open '{}': PDF, \"{}\", {} page(s), {} contents entries", file, m_book->meta().title,
+                     doc.pages(), m_book->toc().size());
+        m_snippet.clear();
+        webkit_web_view_load_uri(m_view, "about:blank");
+        gtk_widget_set_visible(GTK_WIDGET(m_view), FALSE);
+        m_pdf.set_visible(true);
+        add_css_class("pdf");
+        const auto page = at ? core::page_index(at->href) : std::nullopt;
+        m_pdf.show_file(doc, shifts, page.value_or(0));
+        m_pdf.grab_focus();
+        return true;
+    }
     auto book = std::make_unique<core::Book>();
     if (!book->open(file)) {
         error = book->error();
@@ -208,6 +252,12 @@ bool Reader::open(const std::string& file, std::string& error, const std::option
         lg->info("open '{}': \"{}\", {} spine item(s), OPF {}", file, book->meta().title,
                  book->spine().size(), book->opf_path());
     m_book = std::move(book);
+    if (m_pdf.get_visible()) {   // s016: the web view's turn again
+        m_pdf.clear();
+        m_pdf.set_visible(false);
+        remove_css_class("pdf");
+        gtk_widget_set_visible(GTK_WIDGET(m_view), TRUE);
+    }
     ++m_token;
     m_chapter = -1;
 
@@ -237,6 +287,12 @@ bool linear_at(const core::Book& b, int i) {
 
 int Reader::next_index() const {
     if (!m_book) return -1;
+    if (is_pdf()) {   // s016: a chapter is what the PDF's contents say it is
+        int best = -1;
+        for (const auto& e : m_book->toc())
+            if (e.spine > m_pdf.last() && (best < 0 || e.spine < best)) best = e.spine;
+        return best;
+    }
     for (int i = m_chapter + 1; i < chapter_count(); ++i)
         if (linear_at(*m_book, i)) return i;
     return -1;
@@ -244,6 +300,12 @@ int Reader::next_index() const {
 
 int Reader::prev_index() const {
     if (!m_book) return -1;
+    if (is_pdf()) {   // s016
+        int best = -1;
+        for (const auto& e : m_book->toc())
+            if (e.spine >= 0 && e.spine < m_pdf.first() && e.spine > best) best = e.spine;
+        return best;
+    }
     for (int i = m_chapter - 1; i >= 0; --i)
         if (linear_at(*m_book, i)) return i;
     return -1;
@@ -254,6 +316,7 @@ bool Reader::prev() { const int i = prev_index(); return i >= 0 && go_to(i); }
 
 bool Reader::go_to(int index, core::Land land) {
     if (!m_book || index < 0 || index >= chapter_count()) return false;
+    if (is_pdf()) { m_pdf.go(index); return true; }   // s016
     m_chapter = index;
     m_land = land;
     m_page = 0;
@@ -272,7 +335,7 @@ bool Reader::go_to_path(const std::string& path, const std::string& fragment) {
     if (!m_book) return false;
     const int index = m_book->spine_index_of(path);
     if (index < 0) return false;
-    if (fragment.empty()) return go_to(index);
+    if (fragment.empty() || is_pdf()) return go_to(index);
     // The id goes into JS as a JSON-ish string literal: escape what matters.
     std::string lit;
     for (char c : fragment) {
@@ -303,6 +366,7 @@ bool Reader::go_to_place(const core::Place& at) {
     if (!m_book) return false;
     const int index = m_book->spine_index_of(at.href);
     if (index < 0) return false;
+    if (is_pdf()) return go_to(index);   // s016
     const int ch = std::max(0, at.ch);
     if (index == m_chapter && m_page_count > 0) {
         run_js("window.kaflip && window.kaflip.toChar(" + std::to_string(ch) + ")");
@@ -330,7 +394,7 @@ std::optional<core::Place> Reader::place() const {
 
 void Reader::on_committed(const std::string& uri) {
     const auto parsed = core::parse_book_uri(uri);
-    if (!parsed || !m_book || parsed->token != m_token) return;
+    if (!parsed || !m_book || is_pdf() || parsed->token != m_token) return;
     const int idx = m_book->spine_index_of(parsed->path);
     if (idx < 0 || idx == m_chapter) return;
     // A link in the page took us to another spine item.
@@ -361,6 +425,7 @@ void Reader::on_finished() {
 }
 
 void Reader::on_page_report(const std::string& msg) {
+    if (is_pdf()) return;   // s016: a late word from the book before
     if (msg.rfind("tap:", 0) == 0) {   // s005: a tap zone, not a page report
         m_tap.emit(msg.substr(4));
         return;
@@ -384,10 +449,12 @@ void Reader::on_page_report(const std::string& msg) {
 }
 
 bool Reader::can_turn_forward() const {
+    if (is_pdf()) return m_pdf.can_forward();   // s016
     return m_book && core::turn_forward(m_page, m_page_count, next_index()).kind != core::Turn::Kind::None;
 }
 
 bool Reader::can_turn_back() const {
+    if (is_pdf()) return m_pdf.can_back();
     return m_book && core::turn_back(m_page, m_page_count, prev_index()).kind != core::Turn::Kind::None;
 }
 
@@ -404,12 +471,14 @@ bool apply(Reader& r, const core::Turn& t, const std::function<void(int)>& page_
 
 bool Reader::turn_forward() {
     if (!m_book) return false;
+    if (is_pdf()) return m_pdf.turn(1);   // s016
     return apply(*this, core::turn_forward(m_page, m_page_count, next_index()),
                  [this](int p) { run_js("window.kaflip && window.kaflip.go(" + std::to_string(p) + ")"); });
 }
 
 bool Reader::turn_back() {
     if (!m_book) return false;
+    if (is_pdf()) return m_pdf.turn(-1);
     return apply(*this, core::turn_back(m_page, m_page_count, prev_index()),
                  [this](int p) { run_js("window.kaflip && window.kaflip.go(" + std::to_string(p) + ")"); });
 }
@@ -426,12 +495,12 @@ void Reader::set_book_css(const std::string& css, const std::string& page) {
     GdkRGBA rgba;
     if (gdk_rgba_parse(&rgba, page.c_str())) webkit_web_view_set_background_color(m_view, &rgba);
     // Margins, size or the spread may have moved every page boundary.
-    if (m_book) run_js("window.kaflip && window.kaflip.relayout()");
+    if (m_book && !is_pdf()) run_js("window.kaflip && window.kaflip.relayout()");
 }
 
-void Reader::focus_page() { if (m_view) gtk_widget_grab_focus(GTK_WIDGET(m_view)); }
+void Reader::focus_page() { if (is_pdf()) m_pdf.grab_focus(); else if (m_view) gtk_widget_grab_focus(GTK_WIDGET(m_view)); }
 
-void Reader::first_page() { if (m_book) run_js("window.kaflip && window.kaflip.first()"); }
-void Reader::last_page()  { if (m_book) run_js("window.kaflip && window.kaflip.last()"); }
+void Reader::first_page() { if (is_pdf()) m_pdf.go(0); else if (m_book) run_js("window.kaflip && window.kaflip.first()"); }
+void Reader::last_page()  { if (is_pdf()) m_pdf.go(m_pdf.pages() - 1); else if (m_book) run_js("window.kaflip && window.kaflip.last()"); }
 
 }  // namespace kaflip

@@ -156,6 +156,10 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
         {"Reading", "win.bookmarks",     {"<Ctrl><Shift>b"}, "", "Bookmarks -- the list, jump to one"},
         {"Reading", "win.chapter-next",  {"<Ctrl>Page_Down"}, "", "Next chapter"},
         {"Reading", "win.chapter-prev",  {"<Ctrl>Page_Up"},   "", "Previous chapter"},
+        // s016 -- PDFs: shown as designed. Doc-only: plain letters are the Reader page's.
+        {"Reading", "", {}, "S  /  Shift+S", "PDF: shift the left / right page to the other side (again: back)"},
+        {"Reading", "", {}, "Right-click a page", "PDF: shift that page to the other side"},
+        {"Reading", "", {}, "Ctrl+plus  /  Ctrl+minus  /  Ctrl+0", "PDF: zoom in / out / the whole page"},
         {"Reading", "", {}, "Click a link", "Follow it -- inside the book, or out to your browser"},
 
     };

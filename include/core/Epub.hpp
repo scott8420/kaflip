@@ -46,6 +46,11 @@ class Book {
 public:
     bool open(const std::string& file);         // from disk
     bool open_bytes(std::string bytes);         // from memory (selftest)
+    // s016: a book of fixed pages (a PDF). Every page is a spine item named by
+    // core::page_path, so the library, the bookmarks and the progress bar work
+    // on it unchanged. There is no text to read(): PdfView draws the pages.
+    void set_pages(const std::string& file, BookMeta meta, int pages, std::vector<TocEntry> toc);
+    bool fixed() const { return m_fixed; }
 
     const std::string& error() const { return m_error; }
     const std::string& file() const { return m_file; }
@@ -92,6 +97,7 @@ private:
     std::string               m_toc_source;   // s008
     mutable std::vector<int>  m_lengths;      // s009: empty until text_lengths()
     mutable bool              m_measured = false;
+    bool                      m_fixed = false;  // s016
     mutable std::string       m_error;
 };
 

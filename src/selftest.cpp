@@ -21,6 +21,7 @@
 #include "core/Paging.hpp"
 #include "core/Tabs.hpp"
 #include "core/Library.hpp"
+#include "core/Pairing.hpp"   // s016
 #include "core/ReadingStyle.hpp"
 #include "core/Progress.hpp"
 #include "core/Proof.hpp"
@@ -752,6 +753,180 @@ int main() {
         core::Book b4;
         b4.open_bytes(make_zip(with_opf(none)));
         check("cover: none -> empty", b4.cover_path().empty());
+    }
+
+    // ── PDFs (s016): which pages face each other ──────────────────────────────
+    {
+        std::cout << "\n-- pdf pairing --\n";
+        using namespace core;
+        const auto cand = [](const std::string& l) {
+            std::vector<int> a, r;
+            folio_candidates(l, a, r);
+            std::string o;
+            for (int n : a) o += std::to_string(n) + " ";
+            for (int n : r) o += "r" + std::to_string(n) + " ";
+            return o;
+        };
+        check("folio: alone, dressed, or in a running head",
+              cand("47") == "47 " && cand("- 47 -") == "47 " && cand("Page 47") == "47 " && cand("[ 47 ]") == "47 " &&
+              cand("\u2014 47 \u2014") == "47 " && cand("46   CHAPTER ONE") == "46 " && cand("THE RED DOOR | 47") == "47 ");
+        check("folio: roman", cand("xiv") == "r14 " && cand("XIV") == "r14 " && cand("PREFACE  ix") == "r9 ");
+        check("folio: words are not numbers", cand("I went out").empty() && cand("the mix").empty() &&
+              cand("10017-2204").empty() && cand("").empty() && !roman_value("iiii") && !roman_value("Mix"));
+
+        // A book: `f` holds each page's printed number, 0 = prints none.
+        const auto book = [](const std::vector<int>& f) {
+            std::vector<PageClues> v;
+            for (int n : f) { PageClues c{432, 648, {}, {}, "", 0}; if (n) c.numbers = {n}; v.push_back(c); }
+            return v;
+        };
+        // "|-0|1 2|3 *|" : openings, page INDEXES; - = the desk, * = a supplied blank.
+        const auto show = [](const Pairing& p) {
+            std::string o = "|";
+            for (const auto& s : p.spreads) {
+                const std::string gap = s.blank ? "*" : "-";
+                if (s.wide) o += "=" + std::to_string(s.left);
+                else o += (s.left >= 0 ? std::to_string(s.left) : gap) + " " + (s.right >= 0 ? std::to_string(s.right) : gap);
+                o += "|";
+            }
+            return o;
+        };
+        const auto is = [&](const std::string& name, const Pairing& p, const std::string& want) {
+            check("pairing: " + name, show(p) == want, show(p) + " by " + p.clue);
+        };
+        is("no clues: the first page alone on the right", pair_pages(book({0,0,0,0,0})), "|- 0|1 2|3 4|");
+        is("numbers from the first page", pair_pages(book({1,2,3,4,5,6})), "|- 0|1 2|3 4|5 -|");
+        is("an unnumbered cover, then page 1: the inside cover is missing",
+           pair_pages(book({0,1,2,3,4,5})), "|- 0|* 1|2 3|4 5|");
+        is("a blank lost before a chapter that prints its number",
+           pair_pages(book({1,2,3,4,5,7,8,9,10,11})), "|- 0|1 2|3 4|* 5|6 7|8 9|");
+        is("a blank lost before a chapter opening that prints none",
+           pair_pages(book({1,2,3,4,5,0,8,9,10,11})), "|- 0|1 2|3 4|* 5|6 7|8 9|");
+        is("two blanks lost in one book", pair_pages(book({1,2,3,4,5,7,8,9,11,12,13,14})),
+           "|- 0|1 2|3 4|* 5|6 7|* 8|9 10|11 -|");
+        is("two pages lost together: nothing to supply", pair_pages(book({1,2,3,4,7,8,9,10})), "|- 0|1 2|3 4|5 6|7 -|");
+        is("a plate added, its back not in the file", pair_pages(book({1,2,3,4,5,0,6,7,8,9})),
+           "|- 0|1 2|3 4|* 5|6 7|8 9|");
+        {   // chapter numbers, years and a stray number do not count along
+            auto b = book({1,2,3,4,5,6,7,8,9,10});
+            b[3].numbers = {1984, 4}; b[6].numbers = {2}; b[8].numbers = {9, 12};
+            is("stray numbers are not believed", pair_pages(b), "|- 0|1 2|3 4|5 6|7 8|9 -|");
+            const auto f = trusted_folios(b);
+            const auto q = pair_pages(book({1,2,3,4,5,0,8,9,10,11}));
+            check("folio: an opening goes by the number its neighbours give it",
+                  page_number(q, 5).n == 7 && page_number(q, 4).n == 5 && page_number(pair_pages(book({0,0,0})), 1).n == 0);
+            check("folio: the neighbours decide", f[3].n == 4 && f[6].n == 0 && f[8].n == 9);
+        }
+        {   // i..iv, then 1: roman front matter counts too
+            auto b = book({0,0,0,0,1,2,3,4,5});
+            for (int i = 0; i < 4; ++i) b[std::size_t(i)].romans = {i + 1};
+            is("roman front matter", pair_pages(b), "|- 0|1 2|3 4|5 6|7 8|");
+            b.erase(b.begin() + 3);   // the blank iv was dropped
+            is("roman front matter, its last blank lost", pair_pages(b), "|- 0|1 2|* 3|4 5|6 7|");
+        }
+        {
+            auto b = book({1,2,3,4,5,8,9,10});
+            b.insert(b.begin() + 5, PageClues{864, 648, {}, {}, "", 0});   // 6-7 as one wide page
+            is("a page that is an opening already stands alone", pair_pages(b), "|- 0|1 2|3 4|=5|6 7|8 -|");
+            auto c = book({0,0,0,0,0});
+            c[2].width = 1300;
+            is("a foldout with a page waiting before it", pair_pages(c), "|- 0|1 *|=2|3 4|");
+            auto d = book({0,0,0,0});
+            for (auto& x : d) x.width = 960;
+            is("all wide (slides, or scanned two-up): one at a time", pair_pages(d), "|=0|=1|=2|=3|");
+            auto e = book({1,2,3,4,5,6});
+            e[2].width = 460; e[3].height = 600;
+            is("slightly different sizes still pair", pair_pages(e), "|- 0|1 2|3 4|5 -|");
+        }
+        {   // labels: only when the maker set them, and only without folios
+            auto b = book(std::vector<int>(8, 0));
+            const char* l[] = {"Cover", "1", "2", "3", "4", "5", "7", "8"};
+            for (std::size_t i = 0; i < 8; ++i) b[i].label = l[i];
+            is("page labels", pair_pages(b), "|- 0|* 1|2 3|4 5|* 6|7 -|");
+            for (std::size_t i = 0; i < 8; ++i) b[i].label = std::to_string(i + 1);
+            check("pairing: labels 1, 2, 3 say nothing", pair_pages(b).clue == "plain");
+        }
+        {   // margins: 20 pages, the inner margin wider, a blank lost before index 11
+            auto b = book(std::vector<int>(20, 0));
+            for (int i = 0; i < 20; ++i) {
+                const bool right = i < 11 ? i % 2 == 0 : i % 2 == 1;
+                b[std::size_t(i)].lean = (right ? 0.05 : -0.05) + 0.02;   // and set off-centre throughout
+            }
+            is("the margins show the slip", pair_pages(b),
+               "|- 0|1 2|3 4|5 6|7 8|9 10|* 11|12 13|14 15|16 17|18 19|");
+            for (auto& x : b) x.lean = -x.lean;   // the inner margin narrower: the same book
+            is("whichever margin is wider", pair_pages(b),
+               "|- 0|1 2|3 4|5 6|7 8|9 10|* 11|12 13|14 15|16 17|18 19|");
+            for (std::size_t i = 0; i < b.size(); ++i) b[i].lean = (i * 7 % 5) * 0.03 - 0.05;
+            check("pairing: ragged margins are not a clue", pair_pages(b).clue == "plain", pair_pages(b).clue);
+        }
+        {   // the reader's shifts
+            const auto b = book({0,0,0,0,0,0,0});
+            is("shift the odd page out: the rest follows", pair_pages(b, {3}), "|- 0|1 2|* 3|4 5|6 -|");
+            is("shift a right-hand page", pair_pages(b, {2}), "|- 0|1 *|2 3|4 5|6 -|");
+            is("two shifts", pair_pages(b, {3, 5}), "|- 0|1 2|* 3|4 *|5 6|");
+            check("shift: the same page again takes it back", toggled_shift({3, 5}, 3) == std::vector<int>{5} &&
+                  toggled_shift({5}, 3) == (std::vector<int>{3, 5}));
+            const auto f = book({1,2,3,4,5,7,8,9,10,11});
+            is("a shift takes out a blank Ka-flip supplied", pair_pages(f, {5}), "|- 0|1 2|3 4|5 6|7 8|9 -|");
+            is("a shift beats the numbers; a slip further on is still a slip", pair_pages(f, {1}), "|- 0|* 1|2 3|4 *|5 6|7 8|9 -|");
+            is("the first page to the left", pair_pages(b, {0}), "|0 1|2 3|4 5|6 -|");
+            is("the PDF asks for no cover", pair_pages(b, {}, true), "|0 1|2 3|4 5|6 -|");
+            is("a shift past the end does nothing", pair_pages(b, {99}), "|- 0|1 2|3 4|5 6|");
+        }
+        {   // every page is in exactly one opening, in order, whatever the clues say
+            bool good = true;
+            unsigned seed = 7;
+            const auto rnd = [&seed](unsigned m) { seed = seed * 1103515245u + 12345u; return (seed >> 16) % m; };
+            for (int t = 0; t < 400 && good; ++t) {
+                std::vector<int> f, sh;
+                int no = 1;
+                for (unsigned i = 0, n = 1 + rnd(40); i < n; ++i) {
+                    no += 1 + (rnd(8) == 0 ? int(rnd(3)) : 0);
+                    f.push_back(rnd(5) ? no : 0);
+                    if (rnd(9) == 0) sh.push_back(int(i));
+                }
+                auto b = book(f);
+                for (auto& c : b) if (rnd(15) == 0) c.width = 1000;
+                const auto p = pair_pages(b, sh, rnd(4) == 0);
+                int next = 0;
+                for (std::size_t k = 0; k < p.spreads.size(); ++k)
+                    for (int x : {p.spreads[k].left, p.spreads[k].right})
+                        if (x >= 0) good = good && x == next++ && p.spread_of[std::size_t(x)] == int(k);
+                good = good && next == int(b.size());
+            }
+            check("pairing: 400 random books, no page lost, doubled or out of order", good);
+        }
+        check("pairing: an empty file", pair_pages({}).spreads.empty());
+        check("pdf: page paths", page_path(0) == "pdf-page/1" && page_index("pdf-page/12") == 11 &&
+              !page_index("OEBPS/c1.xhtml") && !page_index("pdf-page/0") && !page_index("pdf-page/x"));
+        check("pdf: a working file's name is not a title",
+              clean_pdf_title("Microsoft Word - ch1.doc").empty() && clean_pdf_title("Untitled-1").empty() &&
+              clean_pdf_title("tapper_FINAL.indd").empty() && clean_pdf_title("0471").empty() &&
+              clean_pdf_title("  Tapper ") == "Tapper");
+        {
+            Book b;
+            b.set_pages("/b/t.pdf", BookMeta{"T", {}, "", ""}, 4, {TocEntry{"Two", page_path(2), "", 0, 2}});
+            check("pdf: a book of pages", b.fixed() && b.spine().size() == 4 && b.spine_index_of("pdf-page/3") == 2 &&
+                  b.progress(1, 1) == 0.5 && b.progress(3, 1) == 1.0 && b.toc_source() == "pdf");
+            Library l;
+            LibraryJournal j{l};
+            l.set_door([&] { return j.open(); });
+            library::note_opened(l, LibItem{LibItem::Kind::Book, "/b/t.pdf", "T"});
+            library::shift_page(j, l, "/b/t.pdf", 2);
+            library::note_opened(l, LibItem{LibItem::Kind::Book, "/b/t.pdf", "T"});
+            Library back;
+            back.from_json(l.to_json());
+            check("pdf: shifts are saved, and opening again keeps them",
+                  back.get(Library::book_id("/b/t.pdf"))->shifts == std::vector<int>{2});
+            library::add_folder(j, l, "/b", {LibItem{LibItem::Kind::Book, "/b/x.epub", "X"}});
+            check("library: the same folder again brings only what is new",
+                  library::add_folder(j, l, "/b", {LibItem{LibItem::Kind::Book, "/b/x.epub", "X"},
+                                                   LibItem{LibItem::Kind::Book, "/b/y.pdf", "Y"}}) &&
+                  l.books().size() == 3 && l.folders().size() == 1);
+            j.undo();
+            check("library: undo takes back only those", l.books().size() == 2 && l.folders().size() == 1);
+        }
     }
 
     // ── Library search (s011): a pure view filter ─────────────────────────────

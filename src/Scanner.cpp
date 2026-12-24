@@ -1,5 +1,6 @@
 #include "Scanner.hpp"
 #include "Covers.hpp"
+#include "PdfDoc.hpp"   // s016: open_any
 #include "Log.hpp"
 
 #include <filesystem>
@@ -30,7 +31,7 @@ bool Scanner::start(const std::string& folder) {
     }
     if (auto lg = log::get(log::Area::Library)) lg->info("scan '{}': start", folder);
     m_thread = std::thread([this, folder] {
-        const auto files = core::scan_epubs(folder);
+        const auto files = core::scan_books(folder);
         { std::lock_guard lk(m_mx); m_total = static_cast<int>(files.size()); }
         m_dispatch.emit();
         std::vector<core::LibItem> found;
@@ -38,8 +39,9 @@ bool Scanner::start(const std::string& folder) {
             const std::string name = std::filesystem::path(files[i]).filename().string();
             { std::lock_guard lk(m_mx); m_now = name; }
             core::Book b;
-            if (b.open(files[i])) found.push_back(covers::describe(b, files[i]));
-            else if (auto lg = log::get(log::Area::Library)) lg->warn("scan: skip '{}': {}", files[i], b.error());
+            std::string why;
+            if (open_any(b, files[i], why)) found.push_back(covers::describe(b, files[i]));
+            else if (auto lg = log::get(log::Area::Library)) lg->warn("scan: skip '{}': {}", files[i], why);
             { std::lock_guard lk(m_mx); m_done_n = static_cast<int>(i + 1); }
             m_dispatch.emit();
         }

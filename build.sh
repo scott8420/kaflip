@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Ka-flip build.
-# Deps (Fedora): gtkmm4.0-devel spdlog-devel webkitgtk6.0-devel zlib-ng-compat-devel cmake gcc-c++ ninja-build
-# Deps (Ubuntu): libgtkmm-4.0-dev libspdlog-dev libwebkitgtk-6.0-dev zlib1g-dev cmake g++ ninja-build
+# Deps (Fedora): gtkmm4.0-devel spdlog-devel webkitgtk6.0-devel zlib-ng-compat-devel poppler-glib-devel cmake gcc-c++ ninja-build
+# Deps (Ubuntu): libgtkmm-4.0-dev libspdlog-dev libwebkitgtk-6.0-dev zlib1g-dev libpoppler-glib-dev cmake g++ ninja-build
 #   (+ librsvg2-common at run time, or every symbolic SVG icon shows as missing)
 set -e
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -22,6 +22,7 @@ DEPS=(
     "req|pc:spdlog,hdr:spdlog/spdlog.h|spdlog (logging)|spdlog-devel|libspdlog-dev|spdlog"
     "req|pc:webkitgtk-6.0|WebKitGTK 6 (shows the book pages)|webkitgtk6.0-devel|libwebkitgtk-6.0-dev|webkitgtk-6.0"
     "req|pc:zlib,hdr:zlib.h|zlib (compression)|zlib-ng-compat-devel|zlib1g-dev|zlib"
+    "req|pc:poppler-glib|Poppler (shows PDFs)|poppler-glib-devel|libpoppler-glib-dev|poppler-glib"
 )
 
 dep_found() {   # dep_found "kind:name,kind:name" -- true if any one is here
