@@ -1,11 +1,22 @@
 #!/usr/bin/env bash
 # Ka-flip install.
 #   ./install.sh              -> ~/.local (no sudo)
+#   ./install.sh --release   build an optimised copy in build-release/, install that
 #   ./install.sh --system     -> /usr/local (sudo if needed)
 #   ./install.sh --prefix DIR -> DIR
 #   --build                   -> run ./build.sh first
 set -e
 cd "$(dirname "${BASH_SOURCE[0]}")"
+
+# --release (see above) may go anywhere on the line: note it, drop it from the
+# options the rest of this script reads.
+RELEASE=0
+BUILD_TREE=build
+rel_args=()
+for a in "$@"; do
+    if [ "$a" = --release ]; then RELEASE=1; BUILD_TREE=build-release; else rel_args+=("$a"); fi
+done
+set -- ${rel_args[@]+"${rel_args[@]}"}
 APP=kaflip
 ID=io.github.scott8420.Kaflip
 PREFIX="$HOME/.local"; DO_BUILD=0
@@ -18,8 +29,14 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown option: $1"; exit 2 ;;
   esac; shift
 done
-[[ $DO_BUILD == 1 ]] && ./build.sh
-[[ -x build/$APP ]] || { echo "build/$APP missing -- run ./build.sh (or pass --build)"; exit 1; }
+if [ "$RELEASE" = 1 ]; then
+    [ "${SKIP_DEPS:-0}" = 1 ] || ./build.sh --deps
+    cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+    cmake --build build-release --target kaflip kaflip-convert -j"$(nproc)"
+else
+    [[ $DO_BUILD == 1 ]] && ./build.sh
+fi
+[[ -x $BUILD_TREE/$APP ]] || { echo "$BUILD_TREE/$APP missing -- run ./build.sh (or pass --build)"; exit 1; }
 
 SUDO=""
 mkdir -p "$PREFIX" 2>/dev/null || true
@@ -32,9 +49,9 @@ ICON="$PREFIX/share/icons/hicolor/scalable/apps/$ID.svg"
 SYM="$PREFIX/share/icons/hicolor/symbolic/apps/$ID-symbolic.svg"
 MAN="$PREFIX/share/$APP/install-manifest.txt"
 
-$SUDO install -Dm755 "build/$APP" "$BIN"
-[[ -x "build/$APP-convert" ]] || { echo "build/$APP-convert missing -- run ./build.sh"; exit 1; }
-$SUDO install -Dm755 "build/$APP-convert" "$CONV"
+$SUDO install -Dm755 "$BUILD_TREE/$APP" "$BIN"
+[[ -x "$BUILD_TREE/$APP-convert" ]] || { echo "$BUILD_TREE/$APP-convert missing -- run ./build.sh"; exit 1; }
+$SUDO install -Dm755 "$BUILD_TREE/$APP-convert" "$CONV"
 TMP=$(mktemp); sed "s#@BINDIR@#$PREFIX/bin#g" "data/$ID.desktop.in" > "$TMP"
 $SUDO install -Dm644 "$TMP" "$DESK"; rm -f "$TMP"
 $SUDO install -Dm644 "data/$ID.svg" "$ICON"
