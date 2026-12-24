@@ -488,7 +488,8 @@ const std::vector<Verb>& verbs() {
 bool is_pdf(const std::string& path) { return lower(fs::path(path).extension().string()) == ".pdf"; }
 
 namespace {
-std::vector<std::string> scan(const std::string& dir, bool pdfs) {
+using Wanted = std::function<bool(const std::string& ext)>;
+std::vector<std::string> scan(const std::string& dir, const Wanted& wanted) {
     std::vector<std::string> out;
     std::error_code ec;
     fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
@@ -501,7 +502,7 @@ std::vector<std::string> scan(const std::string& dir, bool pdfs) {
             if (it->is_directory(ec)) it.disable_recursion_pending();
             continue;
         }
-        if (it->is_regular_file(ec) && (lower(p.extension().string()) == ".epub" || (pdfs && is_pdf(p.string()))))
+        if (it->is_regular_file(ec) && wanted(lower(p.extension().string())))
             out.push_back(p.string());
     }
     std::sort(out.begin(), out.end());
@@ -509,8 +510,50 @@ std::vector<std::string> scan(const std::string& dir, bool pdfs) {
 }
 }  // namespace
 
-std::vector<std::string> scan_epubs(const std::string& dir) { return scan(dir, false); }
-std::vector<std::string> scan_books(const std::string& dir) { return scan(dir, true); }
+std::vector<std::string> scan_epubs(const std::string& dir) {
+    return scan(dir, [](const std::string& e) { return e == ".epub"; });
+}
+std::vector<std::string> scan_books(const std::string& dir) {
+    return scan(dir, [](const std::string& e) { return e == ".epub" || e == ".pdf"; });
+}
+
+std::vector<Skipped> scan_unread(const std::string& dir) {   // s017
+    std::vector<Skipped> out;
+    for (const auto& f : scan(dir, [](const std::string& e) {
+             for (const char* k : {".mobi", ".azw", ".azw3", ".kfx", ".prc", ".pdb", ".fb2", ".lit", ".djvu", ".cbz", ".cbr"})
+                 if (e == k) return true;
+             return false;
+         })) {
+        fs::path p(f);
+        std::string kind = p.extension().string().substr(1);
+        for (char& c : kind) c = char(std::toupper(static_cast<unsigned char>(c)));
+        std::error_code ec;
+        if (fs::exists(fs::path(p).replace_extension(".epub"), ec) || fs::exists(fs::path(p).replace_extension(".pdf"), ec)) continue;
+        out.push_back({f, "Ka-flip doesn't read " + kind});
+    }
+    return out;
+}
+
+std::string scan_said(int added, const std::string& folder, const std::vector<Skipped>& skipped) {
+    std::string s = added > 0 ? "Added " + std::to_string(added) + (added == 1 ? " book from " : " books from ") + folder +
+                                    (added == 1 ? "  (Ctrl+Z takes it back)" : "  (Ctrl+Z takes them back)")
+                              : "Nothing new in " + folder;
+    if (skipped.empty()) return s;
+    s += "\n" + std::to_string(skipped.size()) + " left out: ";
+    for (std::size_t i = 0; i < skipped.size() && i < 3; ++i) {
+        std::string why = skipped[i].why;
+        while (!why.empty() && why.back() == '.') why.pop_back();
+        s += (i ? ", " : "") + fs::path(skipped[i].path).filename().string() + " (" + why + ")";
+    }
+    if (skipped.size() > 3) s += " and " + std::to_string(skipped.size() - 3) + " more";
+    return s;
+}
+
+std::string skipped_list(const std::vector<Skipped>& skipped) {
+    std::string s;
+    for (const auto& k : skipped) s += (s.empty() ? "" : "\n") + k.path + ": " + k.why;
+    return s;
+}
 
 std::string cover_key(const std::string& path, std::uintmax_t size, std::int64_t mtime) {
     // FNV-1a 64 over path | size | mtime. Not security, just a stable name.

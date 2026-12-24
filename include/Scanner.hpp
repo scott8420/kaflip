@@ -28,7 +28,7 @@ public:
     bool start(const std::string& folder);   // false: already scanning
 
     sigc::signal<void(int done, int total, const std::string& now)>& signal_progress() { return m_progress; }
-    sigc::signal<void(const std::string& folder, std::vector<core::LibItem>)>& signal_done() { return m_done; }
+    sigc::signal<void(const std::string& folder, std::vector<core::LibItem>, const std::vector<core::Skipped>&)>& signal_done() { return m_done; }
 
 private:
     void on_dispatch();   // main thread
@@ -43,9 +43,10 @@ private:
     std::string                 m_now, m_folder;
     bool                        m_finished = false;
     std::vector<core::LibItem>  m_found;
+    std::vector<core::Skipped>  m_skipped;   // s017: said, not just logged
 
     sigc::signal<void(int, int, const std::string&)>                    m_progress;
-    sigc::signal<void(const std::string&, std::vector<core::LibItem>)>  m_done;
+    sigc::signal<void(const std::string&, std::vector<core::LibItem>, const std::vector<core::Skipped>&)>  m_done;
 };
 
 }  // namespace kaflip

@@ -324,6 +324,7 @@ void Shell::build_library_page() {  // zone: the Library
 
     m_lib_said.set_xalign(0.0f);
     m_lib_said.add_css_class("dim-label");
+    m_lib_said.set_wrap(true);   // s017: the left-out books can run long
     m_lib_said.set_visible(false);
     m_library_page.append(m_lib_said);
 
@@ -388,12 +389,14 @@ void Shell::build_library_page() {  // zone: the Library
                               : "Reading " + std::to_string(done) + " of " + std::to_string(total) +
                                     (now.empty() ? "" : "  \u00b7  " + now));
     });
-    m_scanner.signal_done().connect([this](const std::string& folder, std::vector<core::LibItem> found) {
+    m_scanner.signal_done().connect([this](const std::string& folder, std::vector<core::LibItem> found,
+                                            const std::vector<core::Skipped>& skipped) {
         m_lib_busy.set_visible(false);
-        const auto n = found.size();
-        const bool added = core::library::add_folder(m_lib_journal, m_library, folder, std::move(found));
-        m_lib_said.set_text(added ? "Added " + std::to_string(n) + " book(s) from " + folder + "  (Ctrl+Z takes them back)"
-                                  : "Nothing new in " + folder);
+        const auto before = m_library.books().size();
+        core::library::add_folder(m_lib_journal, m_library, folder, std::move(found));
+        // s017: how many arrived, and what was left out and why (all of it on hover).
+        m_lib_said.set_text(core::scan_said(int(m_library.books().size() - before), folder, skipped));
+        m_lib_said.set_tooltip_text(core::skipped_list(skipped));
         m_lib_said.set_visible(true);
     });
 

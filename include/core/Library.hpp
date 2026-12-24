@@ -194,6 +194,16 @@ std::vector<std::string> scan_epubs(const std::string& dir);
 std::vector<std::string> scan_books(const std::string& dir);
 bool is_pdf(const std::string& path);   // by its name
 
+// s017 -- a scan never drops a book in silence. A file it had to leave out,
+// and why. scan_unread: books in formats Ka-flip does not read (MOBI, AZW3,
+// CBZ...), unless the same book sits beside it as an EPUB or a PDF.
+struct Skipped { std::string path, why; };
+std::vector<Skipped> scan_unread(const std::string& dir);
+// "Added 40 books from Shelf  (Ctrl+Z takes them back)  ·  2 left out: a.pdf
+// (locked), b.mobi (...)" -- three named, then "and 4 more".
+std::string scan_said(int added, const std::string& folder, const std::vector<Skipped>& skipped);
+std::string skipped_list(const std::vector<Skipped>& skipped);   // every one, a line each
+
 // A stable cache file name for a book's cover thumbnail: changes when the file
 // does (size or mtime), so a replaced book gets a fresh cover.
 std::string cover_key(const std::string& path, std::uintmax_t size, std::int64_t mtime);

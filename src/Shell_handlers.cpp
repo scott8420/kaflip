@@ -119,6 +119,7 @@ void Shell::on_reading_style() {  // handler
 void Shell::on_library_remove(const std::string& path) {  // handler: one undo step
     if (core::library::remove_book(m_lib_journal, m_library, path)) {
         m_lib_said.set_text("Removed from the library  (Ctrl+Z puts it back; the file is untouched)");
+        m_lib_said.set_has_tooltip(false);
         m_lib_said.set_visible(true);
     }
 }
@@ -512,6 +513,7 @@ void Shell::on_undo() {  // handler: take the last step back
     const auto r = m_lib_journal.undo();
     if (!r.done) return;
     m_lib_said.set_text("Undid: " + r.label);
+    m_lib_said.set_has_tooltip(false);
     m_lib_said.set_visible(true);
     if (auto lg = log::get(log::Area::Library)) lg->info("undo: {}", r.label);
 }
@@ -520,6 +522,7 @@ void Shell::on_redo() {  // handler: put the undone step back
     const auto r = m_lib_journal.redo();
     if (!r.done) return;
     m_lib_said.set_text("Redid: " + r.label);
+    m_lib_said.set_has_tooltip(false);
     m_lib_said.set_visible(true);
     if (auto lg = log::get(log::Area::Library)) lg->info("redo: {}", r.label);
 }

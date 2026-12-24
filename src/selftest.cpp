@@ -897,6 +897,24 @@ int main() {
             }
             check("pairing: 400 random books, no page lost, doubled or out of order", good);
         }
+        {   // s017: a scan says what it left out
+            namespace fs = std::filesystem;
+            const fs::path d = fs::temp_directory_path() / "kaflip-selftest-unread";
+            fs::remove_all(d);
+            fs::create_directories(d / "sub");
+            for (const char* f : {"a.mobi", "b.AZW3", "b.epub", "c.cbz", "c.pdf", "notes.txt", "sub/d.djvu"}) std::ofstream(d / f) << "x";
+            const auto u = scan_unread(d.string());
+            check("scan: formats not read are named, unless an EPUB or PDF sits beside them",
+                  u.size() == 2 && u[0].path == (d / "a.mobi").string() && u[0].why == "Ka-flip doesn't read MOBI" &&
+                  u[1].why == "Ka-flip doesn't read DJVU");
+            check("scan: finds EPUBs and PDFs", scan_books(d.string()).size() == 2 && scan_epubs(d.string()).size() == 1);
+            fs::remove_all(d);
+            check("scan: says what it added and left out",
+                  scan_said(1, "/s", {}) == "Added 1 book from /s  (Ctrl+Z takes it back)" &&
+                  scan_said(0, "/s", {{"/s/x.pdf", "This PDF is locked with a password."}}) ==
+                      "Nothing new in /s\n1 left out: x.pdf (This PDF is locked with a password)" &&
+                  scan_said(9, "/s", {{"1", "w"}, {"2", "w"}, {"3", "w"}, {"4", "w"}, {"5", "w"}}).ends_with("3 (w) and 2 more"));
+        }
         check("pairing: an empty file", pair_pages({}).spreads.empty());
         check("pdf: page paths", page_path(0) == "pdf-page/1" && page_index("pdf-page/12") == 11 &&
               !page_index("OEBPS/c1.xhtml") && !page_index("pdf-page/0") && !page_index("pdf-page/x"));
